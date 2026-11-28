@@ -1,0 +1,19 @@
+"""The simulation's version and a short change log, shown on the stats page.
+
+When the code changes, bump VERSION and add a line at the top of CHANGES.
+"""
+
+VERSION = "0.8"
+
+# newest first: (version, date, what changed)
+CHANGES = [
+    ("0.8", "2026-11-28", "Prices: sellers hold back below cost, trades follow what buyers want, "
+                          "better-off homes buy more. Fixed famines caused by trades that could not "
+                          "get their materials."),
+    ("0.7.1", "2026-11-28", "Paper and stats page: more context, fewer repeated stories."),
+    ("0.7", "2026-11-27", "Life records, rest day, taverns and ale, festivals, contests and art."),
+    ("0.5", "2026-11-27", "The daily paper and this stats page."),
+    ("0.3", "2026-11-27", "Language and inventions."),
+    ("0.2", "2026-11-27", "Government: elections, taxes, petitions and recalls."),
+    ("0.1", "2026-11-27", "Core simulation: people, work, food, money and homes."),
+]

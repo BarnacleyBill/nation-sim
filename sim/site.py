@@ -9,6 +9,7 @@ import os
 
 from . import config as C
 from . import language
+from . import version
 from .calendar import label, week_of_year, year, season
 from .economy import customary_price
 from .inventions import INVENTIONS
@@ -175,7 +176,7 @@ def write_stats(w, log, out_dir, stats):
     h = [f"<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' "
          f"content='width=device-width,initial-scale=1'><title>{esc(w.nation_name)}: the state of the nation</title>"
          f"<style>{CSS}{EXTRA_CSS}</style></head><body><div class='page'><div class='mast'><h1>{esc(w.nation_name)}</h1>"
-         f"<div class='sub'>The state of the nation, {esc(s['label'])}</div></div>"]
+         f"<div class='sub'>The state of the nation, {esc(s['label'])} &middot; simulation version {version.VERSION}</div></div>"]
     h.append(f"<p class='summary'>{_summary(w, s, prev, g, moves_down, moves_up)}</p>")
 
     # ---------------- people
@@ -432,6 +433,9 @@ def write_stats(w, log, out_dir, stats):
              + "".join(f"<div class='story'><h3>{t}</h3>{_spark(list(zip(labs, vals)), f)}</div>"
                        for t, vals, f in series)
              + "</div><p class='note'>One point per week, covering up to the last two years.</p></div>")
+    h.append("<div class='section'><h4>Recent changes to the simulation</h4><ul class='note'>"
+             + "".join(f"<li><b>{esc(v)}</b> ({esc(d)}): {esc(t)}</li>" for v, d, t in version.CHANGES[:3])
+             + "</ul></div>")
     h.append("<div class='nav'><a href='../paper/index.html'>Read the paper</a> | <a href='../index.html'>Home</a></div>")
     h.append("</div></body></html>")
     sdir = os.path.join(out_dir, "stats")
