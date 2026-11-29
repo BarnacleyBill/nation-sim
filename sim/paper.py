@@ -516,8 +516,10 @@ def _letter_options(w, p, week_events, price_moves, pres):
                                     "next year, and I hope to see the same crowd."))
         elif text.startswith("made a "):
             work = esc(text[len("made a "):])
-            out.append(("artist", f"Sir, I have finished a {work}. Anyone in {region_} who would like to hear or "
-                                  "see it need only ask."))
+            kind = text[len("made a "):].split(",")[0].split()[0]
+            sense = "hear" if kind in ("song", "story") else "see"
+            out.append(("artist", f"Sir, I have finished a {work}. Anyone in {region_} who would like to {sense} "
+                                  "it need only ask."))
         elif text.startswith("came up with "):
             out.append(("inventor", "Sir, I have found a better way of doing my work, and I will gladly show it "
                                     "to anyone in my trade who asks."))
