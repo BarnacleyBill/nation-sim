@@ -12,6 +12,15 @@ def ensure_current(w):
     for h in w.households.values():
         for g in C.GOODS:
             h.inv.setdefault(g, 0.0)
+    for f in w.facilities.values():
+        # works begun before stone, timber and real labor were needed: count what was paid as done
+        if f["status"] == "building" and "labor_done" not in f:
+            spec = C.FACILITIES[f["kind"]]
+            share = f.get("weeks_done", 0) / max(1, f["weeks"])
+            f["labor_done"] = spec["labor_days"] * share
+            for g in ("stone", "timber"):
+                f[g] = spec.get(g, 0) * share
+            f["purse"] = 0.0
     for p in w.people.values():
         if "creativity" not in p.traits:
             p.traits["creativity"] = round(min(1.0, max(0.0, rng.gauss(0.5, 0.18))), 2)

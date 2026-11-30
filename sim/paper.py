@@ -296,6 +296,7 @@ def articles(w, st, events, wr):
     gov_lines = []
     for e in _group(events, "works_begun", "works_done", "relief", "subsidy", "subsidy_ended", "price_cap",
                     "price_cap_ended", "mint", "tax_up", "tax_down", "promise_kept", "promise_broken", "works_stalled",
+                    "works_disrepair", "works_restored", "works_mending", "works_mended",
                     "invention_reward_offered", "subsidy_lapsed"):
         text = esc(e["summary"])
         if e["type"] == "works_begun":

@@ -132,6 +132,13 @@ def _collect_and_pay(w, log):
         if f["status"] != "building":
             continue
         pay = min(f["cost"] / f["weeks"], f["cost"] - f["paid"])
+        if pay <= 1e-6 and f.get("purse", 0.0) < labor_rate(w):
+            # the money set aside has run out before the work is done: pay for one more week
+            spec = C.FACILITIES[f["kind"]]
+            left = max(0.0, spec["labor_days"] - f.get("labor_done", 0.0))
+            pay = min(left, 6 * C.WORKS_CREW) * labor_rate(w) / C.WORK_BOOST + sum(
+                max(0.0, spec.get(g, 0) - f.get(g, 0.0)) * w.prices[g] for g in ("stone", "timber"))
+            f["cost"] = round(f["cost"] + pay, 2)
         if pay > w.treasury:
             if not f.get("stalled"):
                 f["stalled"] = True
@@ -143,16 +150,9 @@ def _collect_and_pay(w, log):
         w.treasury -= pay
         w.count("treasury_out", pay)
         f["paid"] += pay
-        hired = [h for h in w.households.values() if h.region == f["region"] and h.members]
-        if hired and pay > 0:
-            picks = w.rng.sample(hired, min(len(hired), 5))
-            for h in picks:
-                h.coins += pay / len(picks)
-                for m in h.members:
-                    w.people[m].gov_effect += 0.02
+        # the money goes into the work's purse; wages and stone and timber are paid from it day by day
+        f["purse"] = f.get("purse", 0.0) + pay
         f["weeks_done"] += 1
-        if f["weeks_done"] >= f["weeks"]:
-            _finish_facility(w, log, fid, f)
 
 
 def _finish_facility(w, log, fid, f):
@@ -233,7 +233,9 @@ def _situation(w):
 def facility_cost(w, kind):
     if kind == "house":
         return house_price(w) * 1.2
-    return C.FACILITIES[kind]["labor_days"] * labor_rate(w) * 1.3
+    spec = C.FACILITIES[kind]
+    materials = sum(spec.get(g, 0) * w.prices[g] for g in ("stone", "timber"))
+    return (spec["labor_days"] * labor_rate(w) / C.WORK_BOOST + materials) * 1.2
 
 
 def _president_acts(w, log):
@@ -276,6 +278,7 @@ def _president_acts(w, log):
                 if cost > treasury * 0.5:
                     continue
                 score = (base * (n / 100) * (0.4 + t["ambition"]) * support(region)
+                         * (1.0 + 1.5 * g.get("slack_share", 0.0))   # idle hands make works more appealing
                          * promised(kind, region) * (1.0 - 0.3 * (cost / max(1.0, treasury))))
                 options.append((score, "facility", {"kind": kind, "region": region}))
     # subsidize the poorest large trade
@@ -375,6 +378,7 @@ def _do(w, log, pres, name, args):
         fid = str(w.new_id())
         w.facilities[fid] = {"kind": kind, "region": region, "status": "building", "cost": round(cost, 2),
                              "paid": 0.0, "weeks": C.FACILITIES[kind]["weeks"], "weeks_done": 0,
+                             "purse": 0.0, "labor_done": 0.0, "stone": 0.0, "timber": 0.0,
                              "started": w.day, "president": pres.id}
         for p in w.people.values():
             if p.region == region:

@@ -202,6 +202,10 @@ def write_stats(w, log, out_dir, stats):
         ("Coins held by the richest tenth", f"{s.get('richest_tenth_share', 0):.0%}",
          _both(s.get("richest_tenth_share", 0), P("richest_tenth_share"), S("richest_tenth_share"), "pct"),
          "Share of all household coins held by the wealthiest 10% of households. An even split would be 10%."),
+        ("Slack days", f"{s.get('slack_share', 0):.0%}",
+         _both(s.get("slack_share", 0), P("slack_share"), S("slack_share"), "pct"),
+         "Share of working days people spent idle because what they make was not selling. "
+         f"This week {s.get('works_days', 0)} days went to public works and {s.get('mend_days', 0)} to mending them."),
     ]
     h.append("<div class='section'><h4>People</h4>" + _table(rows) + "</div>")
 

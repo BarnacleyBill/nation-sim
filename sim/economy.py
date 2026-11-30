@@ -155,22 +155,29 @@ def produce(w, log):
         return
     sname = season(day)
     counts = job_counts(w)
+    producers = producer_counts(w)
+    away = getattr(w, "on_works", set())
     for hh in w.households.values():
         region = w.regions[hh.region]
         for p in workers_of(w, hh):
             job = p.job
             if job == "builder":
                 continue  # builders work on projects, see build()
+            if p.id in away:
+                continue  # working on a public work today, see works.py
             spec = C.JOBS[job]
+            if slack_today(w, hh, p, producers):
+                # what they make is not selling: no point making more today
+                w.count("slack_days")
+                p.leisure = min(1.0, p.leisure + 0.08)
+                continue
+            w.count("work_days")
             mult = (C.SEASON_CURVES[spec["season"]][sname]
                     * resource_mult(region, job, counts.get((hh.region, job), 1))
                     * weather_mult(region, job)
                     * facility_bonus(w, hh.region, job) * C.WORK_BOOST
                     * inventions.multiplier(w, hh.region, "output", job)
                     * skill_mult(p, job) * labor_mult(p, day))
-            if _glutted(w, hh, spec):
-                # nobody is buying: work slackens and the time goes to rest
-                mult *= 0.15
             if hh.tool_days >= 1:
                 mult *= C.TOOL_BONUS
                 hh.tool_days -= 1
@@ -195,22 +202,41 @@ def produce(w, log):
             p.skills[job] = p.skills.get(job, 0) + 1
 
 
-def _glutted(w, hh, spec):
-    """True when the household's stores of everything this job makes are already full."""
+def slack_today(w, hh, p, producers):
+    """True when there is no point in this worker making more today: the household
+    already holds more of everything the job makes than it can use or sell soon,
+    or a workshop trade has no materials to work with."""
+    spec = C.JOBS[p.job]
     outs = spec["outputs"]
     if not outs:
         return False
+    for g, q in spec.get("inputs", {}).items():
+        if hh.inv.get(g, 0.0) < 0.1 * q:
+            return True
     F = food_need(w, hh)
+    if "grain" in outs:
+        # grain keeps and must last until next harvest: ease off only once the stores are very full
+        return hh.inv.get("grain", 0.0) >= 200 * F + 60 * outs["grain"]
+    full = True
     for g, q in outs.items():
-        if g == "grain":
-            cap = 200 * F + 60 * q
-        elif g in ("fish", "meat"):
-            cap = 3 * F + 4 * q
+        # what one maker of this good can expect to sell in a day
+        sells = w.demand.get(g, 0.0) / max(1, producers.get(g, 1))
+        if g in ("fish", "meat"):
+            cap = 3 * F + 5 * sells          # spoils within days
         else:
-            cap = 12 * q
+            cap = max(2 * q, 10 * sells)    # about ten days of sales
         if hh.inv.get(g, 0.0) < cap:
-            return False
-    return True
+            full = False
+    if full:
+        return True
+    # beyond what the household eats itself, only what sells is worth making:
+    # when little of the good is selling, some days are not worth the effort
+    own = sum(min(1.0, hh.inv.get(g, 0.0) / (3 * F)) for g in outs if g in C.FOODS)
+    if any(g in C.FOODS for g in outs) and own < 1.0:
+        return False
+    selling = max(w.sell_through.get(g, 1.0) for g in outs)
+    roll = ((p.id * 2654435761 + w.day * 40503) % 1000) / 1000   # the same answer all day for this worker
+    return roll > selling
 
 
 def builder_premium(w, region):
@@ -225,8 +251,9 @@ def build(w, log):
     day = w.day
     if is_rest_day(day):
         return
+    away = getattr(w, "on_works", set())
     for p in list(w.people.values()):
-        if p.job != "builder":
+        if p.job != "builder" or p.id in away:
             continue
         hh = w.households[p.household]
         proj = next((x for x in w.projects.values() if x.builder == p.id), None)
@@ -373,6 +400,11 @@ def _clear(w, good, offers, requests):
                 w.count("treasury_in", sold * price * tax)
                 tax_week[str(hid)] = tax_week.get(str(hid), 0.0) + sold * price * tax
         for hid, q in requests.items():
+            if hid == "works":
+                # stone and timber ordered for public works; paid from their purses
+                from . import works
+                works.deliver(w, good, q * fr, price)
+                continue
             hh = w.households[hid]
             got = q * fr
             hh.inv[good] = hh.inv.get(good, 0.0) + got
@@ -454,6 +486,11 @@ def market(w, log):
                 q = min(k - have, max(0.0, h.coins * 0.5) / price)
                 if q > 0.01:
                     requests[h.id] = q
+        if g in ("stone", "timber"):
+            from . import works
+            q = works.ordered(w, g)
+            if q > 0.01:
+                requests["works"] = q
         _clear(w, g, offers, requests)
 
     # tools: buy when the household's tools are wearing out

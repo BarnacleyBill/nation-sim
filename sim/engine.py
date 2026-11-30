@@ -1,6 +1,6 @@
 """The daily loop that moves the nation forward."""
 from . import config as C
-from . import economy, society, lifecycle, weather, government, language, inventions, leisure, arts, upgrade
+from . import economy, society, lifecycle, weather, government, language, inventions, leisure, arts, upgrade, works
 from .calendar import is_week_start, is_week_end, season, label
 
 
@@ -13,6 +13,7 @@ def tick(w, log):
         arts.weekly(w, log)
         w.week_start_prices = dict(w.prices)
         _season_notice(w, log)
+    works.daily(w, log)
     economy.produce(w, log)
     economy.build(w, log)
     economy.market(w, log)
@@ -63,6 +64,8 @@ def _week_end(w, log):
         if n >= 5:
             log.add(w.day, "hunger", f"{n} people in {w.regions[region].name} are going hungry.",
                     region=region, importance=4 if n >= 20 else 3, count=n)
+    worked, slack = w.week.get("work_days", 0), w.week.get("slack_days", 0)
+    w.gov["slack_share"] = round(slack / max(1, worked + slack), 3)
     log.weekly(w.day, weekly_stats(w))
     w.week = {}
 
@@ -103,6 +106,9 @@ def weekly_stats(w):
         "near_hunger_households": near_hunger,
         "region_mood": mood,
         "artworks": w.week.get("artworks", 0),
+        "slack_share": w.gov.get("slack_share", 0.0),
+        "works_days": w.week.get("works_days", 0),
+        "mend_days": w.week.get("mend_days", 0),
         "treasury_in": round(w.week.get("treasury_in", 0), 1),
         "treasury_out": round(w.week.get("treasury_out", 0), 1),
         "minted_week": round(w.week.get("minted", 0), 1),

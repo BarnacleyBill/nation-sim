@@ -117,10 +117,16 @@ MAX_SALES_TAX = 0.20
 
 # Public works: labor_days sets the cost (paid out as wages), weeks the build time.
 FACILITIES = {
-    "well":    {"labor_days": 30,  "weeks": 3,  "name": "a public well"},
-    "granary": {"labor_days": 80,  "weeks": 6,  "name": "a public granary"},
-    "mill":    {"labor_days": 150, "weeks": 8,  "name": "a grain mill"},
-    "road":    {"labor_days": 200, "weeks": 10, "name": "a new road"},
-    "house":   {"labor_days": 0,   "weeks": 4,  "name": "a public house for a homeless family"},
-    "statue":  {"labor_days": 60,  "weeks": 6,  "name": "a statue of the president"},
+    "well":    {"labor_days": 30,  "weeks": 3,  "stone": 30,  "timber": 5,  "name": "a public well"},
+    "granary": {"labor_days": 80,  "weeks": 6,  "stone": 40,  "timber": 80, "name": "a public granary"},
+    "mill":    {"labor_days": 150, "weeks": 8,  "stone": 80,  "timber": 60, "name": "a grain mill"},
+    "road":    {"labor_days": 200, "weeks": 10, "stone": 250, "timber": 20, "name": "a new road"},
+    "house":   {"labor_days": 24,  "weeks": 4,  "stone": 4,   "timber": 8,  "name": "a public house for a homeless family"},
+    "statue":  {"labor_days": 60,  "weeks": 6,  "stone": 60,  "timber": 0,  "name": "a statue of the president"},
 }
+WEARS = ("well", "granary", "mill", "road")   # works that wear out and need mending
+WEAR_PER_DAY = 1 / 730       # fully worn in about two years
+MEND_AT = 0.5                # villagers start mending at this much wear
+MEND_SHARE = 0.3             # mending from fully worn takes this share of the labor and materials to build
+MEND_CREW = 6                # most people who turn out to mend one work in a day
+WORKS_CREW = 20              # most people on one public work in a day
