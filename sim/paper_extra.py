@@ -1,6 +1,7 @@
 """The paper's deeper sections: follow-ups, term recaps, one year ago,
 region reports, citizen profiles, obituaries, sports, arts and taverns.
 """
+import re
 from . import config as C
 from . import language
 from .calendar import label, year
@@ -183,8 +184,9 @@ def term_recap(w, st, log, wr):
         bits.append("struck new coins")
     if count("festival"):
         bits.append(f"paid for {count('festival')} festival{'s' if count('festival') > 1 else ''}")
-    if count("festival_skipped"):
-        bits.append(f"refused to pay for {count('festival_skipped')} festival{'s' if count('festival_skipped') > 1 else ''}")
+    refused = sum(1 for e in evs if e["type"] == "festival_skipped" and e["data"].get("reason") == "refused")
+    if refused:
+        bits.append(f"refused to pay for {refused} festival{'s' if refused > 1 else ''}")
     if count("commission"):
         bits.append("paid an artist to praise the government")
     paras = [f"As President {esc(pres.name)} asks for another term, a look back at the last six months. "
@@ -338,12 +340,23 @@ def sports(w, events, wr):
     from .leisure import SPORTS
     contests = [e for e in events if e["type"] == "contest"]
     fest = [e for e in events if e["type"] in ("festival", "festival_skipped")]
+    towns = [e for e in events if e["type"] == "village_feast"]
     for e in fest:
-        out.append({"section": "front" if e["type"] == "festival_skipped" else "sports",
-                    "score": 58 if e["type"] == "festival_skipped" else 45, "beat": "people",
-                    "headline": "No Festival This Year" if e["type"] == "festival_skipped" else
-                    ("The Harvest Festivals" if e["data"].get("kind") == "harvest" else "The Midwinter Feast"),
-                    "paras": [esc(e["summary"])]})
+        if e["type"] == "festival_skipped":
+            reason = e["data"].get("reason")
+            headline = {"refused": "President Refuses to Pay for the Festival",
+                        "treasury": "No Money for a Festival"}.get(reason, "No Festival From the Government")
+            paras = [esc(e["summary"])]
+            if towns:
+                paras.append("The towns did not go without. " + " ".join(esc(t["summary"]) for t in towns))
+            else:
+                paras.append("No town managed a feast of its own.")
+            out.append({"section": "front", "score": 70 if reason == "refused" else 58, "beat": "people",
+                        "headline": headline, "paras": paras})
+        else:
+            out.append({"section": "sports", "score": 45, "beat": "people",
+                        "headline": "The Harvest Festivals" if e["data"].get("kind") == "harvest"
+                        else "The Midwinter Feast", "paras": [esc(e["summary"])]})
     if contests:
         national = [e for e in contests if e["data"].get("national")]
         regional = [e for e in contests if not e["data"].get("national")]
@@ -383,12 +396,25 @@ def review(w, st, work, wr):
             return "Flattery, and paid-for flattery at that."
         return "A fitting tribute, sincerely made."
     if score >= 0.75:
-        return "A fine piece, the best this paper has come across in some time."
-    if score >= 0.55:
-        return f"Well worth the effort to {verb}."
-    if score >= 0.35:
-        return "Pleasant enough, if not memorable."
-    return "This correspondent could not warm to it."
+        options = ["A fine piece, the best this paper has come across in some time.",
+                   f"Do not miss the chance to {verb} it.",
+                   "Masterly work. People will talk about it for years.",
+                   "This correspondent has thought of little else since."]
+    elif score >= 0.55:
+        options = [f"Well worth the effort to {verb}.", "Good, honest work.",
+                   "It repays a second look." if verb == "see" else "It repays a second hearing.",
+                   "Better than most this season."]
+    elif score >= 0.35:
+        options = ["Pleasant enough, if not memorable.", "Competent, no more.",
+                   "It has its moments.", "A modest piece."]
+    else:
+        options = ["This correspondent could not warm to it.", "Not a success, sad to say.",
+                   "Perhaps the next one will be better.", "Hard going."]
+    used = wr.__dict__.setdefault("used_lines", set())
+    fresh = [o for o in options if o not in used] or options
+    line = wr.rng.choice(fresh)
+    used.add(line)
+    return line
 
 
 def arts_section(w, st, events, wr):
@@ -421,7 +447,25 @@ def arts_section(w, st, events, wr):
 
 
 def taverns(events):
-    return [esc(e["summary"]) for e in events if e["type"] == "tavern_quarrel"][:4]
+    """Quarrels at the taverns, one line per town."""
+    by_town = {}
+    for e in events:
+        if e["type"] == "tavern_quarrel":
+            m = re.match(r"Words were exchanged at the tavern in (.+?) between (.+?) and (.+?), and not kindly", e["summary"])
+            if m:
+                by_town.setdefault(m.group(1), []).append(f"{m.group(2)} and {m.group(3)}")
+            else:
+                by_town.setdefault(None, []).append(e["summary"])
+    out = []
+    for town_, pairs in by_town.items():
+        if town_ is None:
+            out.extend(esc(x) for x in pairs)
+        elif len(pairs) == 1:
+            out.append(esc(f"Words were exchanged at the tavern in {town_} between {pairs[0]}, and not kindly."))
+        else:
+            out.append(esc(f"It was a quarrelsome week at the tavern in {town_}: " + "; ".join(pairs[:-1])
+                           + f"; and {pairs[-1]} all had words."))
+    return out[:4]
 
 
 # ---------------------------------------------------------------- stories from the week's numbers
@@ -463,7 +507,9 @@ def market_trend(w, st, moves):
     g = moves.get("grain")
     if g is not None:
         vs = w.prices["grain"] / customary_price(w, "grain") - 1
-        paras.append(f"Grain {'fell' if g < 0 else 'rose'} {abs(g):.0%} to {w.prices['grain']:.2f} coins, "
+        move = ("held steady at" if abs(g) < 0.005 else
+                f"{'fell' if g < 0 else 'rose'} {abs(g):.0%} to")
+        paras.append(f"Grain {move} {w.prices['grain']:.2f} coins, "
                      f"{abs(vs):.0%} {'below' if vs < 0 else 'above'} what people think of as a fair price.")
     big = [m for m in movers if m != "grain"][:3]
     if big:

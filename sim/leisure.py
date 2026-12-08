@@ -136,24 +136,48 @@ def _notable(w, p):
 
 # ---------------------------------------------------------------- festivals
 def _festival(w, log, kind):
-    """Returns the set of regions holding a festival today."""
+    """Returns the set of regions holding a festival today.
+
+    The president pays unless the treasury cannot cover it, or the president is
+    tight-fisted enough to refuse. If the president will not pay, towns hold a
+    smaller feast of their own, paid for by the households that can spare it.
+    """
     pres = w.people.get(w.president)
-    regions = list(w.regions) if kind == "harvest" else ["all"]
-    pop = sum(1 for _ in w.people.values())
+    pop = len(w.people)
     cost = labor_rate(w) * (0.4 if kind == "harvest" else 0.6) * pop
     name = "harvest festival" if kind == "harvest" else "midwinter feast"
+    reason = None
     if pres is None:
-        log.add(w.day, "festival_skipped", f"With no president to pay for it, there was no {name} this year.",
-                importance=3)
-        return set()
-    t = pres.traits
-    willing = 0.5 + 0.4 * t["warmth"] + 0.2 * t["ambition"] - 0.35 * t["greed"]
-    if w.treasury < cost * 1.3 or w.rng.random() > willing:
-        log.add(w.day, "festival_skipped", f"President {pres.name} would not pay for a {name} this year.",
-                importance=3, people=[pres.id], cost=round(cost, 1))
+        reason = "no_president"
+    elif w.treasury < cost * 1.3:
+        reason = "treasury"
+    else:
+        t = pres.traits
+        ratio = w.treasury / max(1.0, cost)
+        refuse = max(0.02, 0.1 + 0.45 * t["greed"] - 0.3 * t["warmth"] - 0.1 * t["ambition"]
+                     - 0.02 * min(ratio, 10))
+        if w.rng.random() < refuse:
+            reason = "refused"
+    if reason:
+        treasury = round(w.treasury)
+        if reason == "no_president":
+            text = f"With no president to pay for it, there was no {name} from the government this year."
+            hit = 0.0
+        elif reason == "treasury":
+            text = (f"There was no {name} from the government this year: the treasury held {treasury} coins, "
+                    f"too little to spare the {cost:.0f} a festival costs.")
+            hit = 0.02
+        else:
+            text = (f"President {pres.name} refused to pay for a {name} this year, though the treasury holds "
+                    f"{treasury} coins and the festival would have cost {cost:.0f}.")
+            hit = 0.12
+        log.add(w.day, "festival_skipped", text, importance=4 if reason == "refused" else 3,
+                people=[pres.id] if pres else [], cost=round(cost, 1), treasury=treasury, reason=reason,
+                kind=kind)
         for p in w.people.values():
-            p.approval = max(0.0, p.approval - 0.06)
-        return set()
+            # the warm and sociable mind most of all
+            p.approval = max(0.0, p.approval - hit * (0.6 + 0.4 * p.traits["sociability"]))
+        return _village_feasts(w, log, kind, cost)
     w.treasury -= cost
     w.count("treasury_out", cost)
     # the feast itself: grain, meat and ale bought from the households with the most to spare
@@ -170,20 +194,75 @@ def _festival(w, log, kind):
         p.approval = min(1.0, p.approval + 0.03)
     if kind == "harvest":
         log.add(w.day, "festival", f"Harvest festivals were held in every town, paid for by President {pres.name} "
-                f"at a cost of {cost:.0f} coins.", importance=3, people=[pres.id], kind=kind, cost=round(cost, 1))
+                f"at a cost of {cost:.0f} coins.", importance=3, people=[pres.id], kind=kind, cost=round(cost, 1),
+                treasury=round(w.treasury))
         for region in w.regions:
             _mingle(w, [p for p in w.people.values() if p.region == region])
             _contests(w, log, region, kind)
         _romance(w, log)
         return set(w.regions)
-    capital = max(w.regions, key=lambda r: sum(1 for p in w.people.values() if p.region == r))
+    capital = _capital(w)
     log.add(w.day, "festival", f"The midwinter feast was held in {w.regions[capital].town}, paid for by "
             f"President {pres.name} at a cost of {cost:.0f} coins. People came from every corner of "
-            f"{w.nation_name}.", region=capital, importance=3, people=[pres.id], kind=kind, cost=round(cost, 1))
+            f"{w.nation_name}.", region=capital, importance=3, people=[pres.id], kind=kind, cost=round(cost, 1),
+            treasury=round(w.treasury))
     _mingle(w, list(w.people.values()))
     _contests(w, log, None, kind)
     _romance(w, log)
     return set(w.regions)
+
+
+def _capital(w):
+    return max(w.regions, key=lambda r: sum(1 for p in w.people.values() if p.region == r))
+
+
+def _village_feasts(w, log, kind, national_cost):
+    """Towns put on a feast themselves. Households give what they can spare: the better-off
+    give more, the poor give nothing. Someone always steps up to organize it."""
+    from .economy import buy_from_households
+    regions = list(w.regions) if kind == "harvest" else [_capital(w)]
+    held = set()
+    for region in regions:
+        people = [p for p in w.people.values() if p.region == region] if kind == "harvest" \
+            else list(w.people.values())
+        hhs = [h for h in w.households.values() if h.members and (kind != "harvest" or h.region == region)]
+        if len(people) < 10 or not hhs:
+            continue
+        # gifts: a tenth of what each household holds beyond 10 coins a head
+        gifts = {}
+        for h in hhs:
+            spare = h.coins - 10 * len(h.members)
+            if spare > 0:
+                gifts[h.id] = 0.1 * spare
+        purse = sum(gifts.values())
+        if purse < 0.05 * national_cost * len(people) / max(1, len(w.people)):
+            continue   # too little to feast on
+        for hid, gift in gifts.items():
+            w.households[hid].coins -= gift
+        givers = [w.households[hid] for hid in gifts]
+        left = purse
+        n = len(people)
+        for good, per_head in (("grain", 0.5), ("meat", 0.15), ("ale", 0.3)):
+            left -= buy_from_households(w, good, per_head * n, left * 0.6)
+        if left > 0:   # what is left pays the cooks and players
+            for h in w.rng.sample(hhs, min(len(hhs), 8)):
+                h.coins += left / min(len(hhs), 8)
+        giver_people = [w.people[m] for h in givers for m in h.members if w.people[m].age(w.day) >= 18]
+        organizer = max(giver_people or people, key=lambda p: p.traits["sociability"] + p.traits["warmth"]
+                        + p.traits["boldness"] * 0.5 + w.rng.random() * 0.3)
+        place = w.regions[region].town
+        feast = "harvest feast" if kind == "harvest" else "midwinter feast"
+        note(organizer, w.day, f"organized the {feast} in {place} when the government would not pay")
+        organizer.reputation = min(1.0, organizer.reputation + 0.05)
+        log.add(w.day, "village_feast", f"The people of {place} held their own {feast}, paid for by "
+                f"{len(givers)} households and organized by {organizer.name}.", region=region, importance=3,
+                people=[organizer.id], kind=kind, purse=round(purse, 1), givers=len(givers))
+        _mingle(w, people)
+        _contests(w, log, region if kind == "harvest" else None, kind)
+        held.update(w.regions if kind != "harvest" else [region])
+    if held:
+        _romance(w, log)
+    return held
 
 
 def _romance(w, log):

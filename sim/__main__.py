@@ -18,6 +18,14 @@ from .calendar import label
 DEFAULT_DATA = os.environ.get("NATION_DATA", "data")
 
 
+def _same_dice_every_time():
+    """Python shuffles the order of some internal tables differently each time it starts,
+    which can change how a nation plays out. Pin it so a nation replays exactly."""
+    if os.environ.get("PYTHONHASHSEED") != "0":
+        os.environ["PYTHONHASHSEED"] = "0"
+        os.execv(sys.executable, [sys.executable, "-m", "sim"] + sys.argv[1:])
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="sim")
     ap.add_argument("--data", default=DEFAULT_DATA, help="folder holding the nation's files")
@@ -96,4 +104,5 @@ def _this_week(w, log):
 
 
 if __name__ == "__main__":
+    _same_dice_every_time()
     main()

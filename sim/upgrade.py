@@ -1,10 +1,10 @@
 """Bring an older saved nation up to date with newer rules."""
+import random
 from . import config as C
 from .model import note
 
 
 def ensure_current(w):
-    rng = w.rng
     for g in C.GOODS:
         w.prices.setdefault(g, C.START_PRICES[g])
         w.avg_prices.setdefault(g, C.START_PRICES[g])
@@ -22,10 +22,14 @@ def ensure_current(w):
                 f[g] = spec.get(g, 0) * share
             f["purse"] = 0.0
     for p in w.people.values():
+        # filled from the person's own id, not the world's dice, so that how often the
+        # nation is advanced never changes what happens in it
+        prng = random.Random(p.id * 7919 + 17)
         if "creativity" not in p.traits:
-            p.traits["creativity"] = round(min(1.0, max(0.0, rng.gauss(0.5, 0.18))), 2)
+            p.traits["creativity"] = round(min(1.0, max(0.0, prng.gauss(0.5, 0.18))), 2)
         for j in C.JOBS:
-            p.job_pref.setdefault(j, round(rng.uniform(0.85, 1.15), 2))
+            if j not in p.job_pref:
+                p.job_pref[j] = round(prng.uniform(0.85, 1.15), 2)
         p.needs.setdefault("leisure", 0.5)
         if not p.life:
             note(p, p.birth_day, f"born in {w.regions[p.region].town}")

@@ -68,7 +68,12 @@ class Writer:
         return f"<i>{esc(native)}</i> ({esc(english)})"
 
     def pick(self, options):
-        return self.rng.choice(options)
+        """Choose a phrase, avoiding any already used in this issue."""
+        used = self.__dict__.setdefault("used_lines", set())
+        fresh = [o for o in options if o not in used] or list(options)
+        line = self.rng.choice(fresh)
+        used.add(line)
+        return line
 
 
 # ---------------------------------------------------------------- staff
@@ -188,6 +193,28 @@ def _said(line, who):
 
 
 # ---------------------------------------------------------------- articles
+def _merge_repeats(lines):
+    """The same line twice (two public houses finished in one town) becomes one line."""
+    counts, order = {}, []
+    for ln in lines:
+        if ln not in counts:
+            order.append(ln)
+        counts[ln] = counts.get(ln, 0) + 1
+    out = []
+    for ln in order:
+        n = counts[ln]
+        if n > 1 and ln.startswith("A public house in ") and " is finished and stands empty" in ln:
+            town_ = ln[len("A public house in "):ln.index(" is finished")]
+            ln = f"{NUMBER_WORDS.get(n, n).capitalize()} public houses in {town_} are finished and stand empty."
+        elif n > 1:
+            ln = ln.rstrip(".") + f" ({NUMBER_WORDS.get(n, n)} times this week)."
+        out.append(ln)
+    return out
+
+
+NUMBER_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
+
+
 def _group(events, *types):
     return [e for e in events if e["type"] in types]
 
@@ -308,6 +335,7 @@ def articles(w, st, events, wr):
         if e["type"] == "tax_up":
             text = text.replace("raised taxes", f"raised {wr.word('tax', 'taxes')}")
         gov_lines.append(text)
+    gov_lines = _merge_repeats(gov_lines)
     if gov_lines:
         paras = list(gov_lines)
         g = w.gov
@@ -425,13 +453,17 @@ def markets(w, stats_prev, wr):
 
 def weather_lines(w, wr):
     words = {"fair": "fair", "rain": "rain", "snow": "snow", "hot": "hot and dry"}
+    from .calendar import season
+    sname = season(w.day)
+    plenty = {"spring": "a fine crop coming", "summer": "a fine crop coming",
+              "autumn": "a fine harvest"}.get(sname)
     lines = []
     for key, r in w.regions.items():
         extra = [k for k in r.effects if k not in ("snow",)]
         notes = {"storm": "storm", "drought": "drought", "flood": "flooding", "blizzard": "blizzard",
-                 "bumper": "a fine crop coming", "blight": "blight in the fields", "fish_run": "fish running",
+                 "bumper": plenty, "blight": "blight in the fields", "fish_run": "fish running",
                  "fish_gone": "no fish"}
-        extra_txt = ", ".join(notes[x] for x in extra if x in notes)
+        extra_txt = ", ".join(notes[x] for x in extra if notes.get(x))
         lines.append(f"<b>{esc(r.name)}</b>: {words.get(r.weather, r.weather)}"
                      + (f"; {extra_txt}" if extra_txt else ""))
     return lines

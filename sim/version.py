@@ -3,10 +3,13 @@
 When the code changes, bump VERSION and add a line at the top of CHANGES.
 """
 
-VERSION = "0.9"
+VERSION = "0.9.1"
 
 # newest first: (version, date, what changed)
 CHANGES = [
+    ("0.9.1", "2026-12-08", "Festivals: presidents refuse only when tight-fisted or short of money, and towns hold "
+                            "their own feast if not. Runs replay exactly. Paper: fixed repeated lines, zero moves "
+                            "and season-blind weather; added an automatic paper checker."),
     ("0.9", "2026-11-29", "Slack days: people stop making what is not selling and rest instead. Public works now take "
                           "real stone, timber and labor from people with slack days, and wear out and get mended."),
     ("0.8.1", "2026-11-29", "Paper: artists invite people to see a carving, painting or tapestry, and to hear a song or story."),

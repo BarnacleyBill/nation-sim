@@ -1,5 +1,8 @@
 """Run a nation for many years in memory and print a summary each season (for tuning)."""
 import sys, time, tempfile, os, collections
+if os.environ.get("PYTHONHASHSEED") != "0":   # replay exactly, as the server does
+    os.environ["PYTHONHASHSEED"] = "0"
+    os.execv(sys.executable, [sys.executable] + sys.argv)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sim.genesis import found_nation
 from sim.events import EventLog
