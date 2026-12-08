@@ -614,9 +614,15 @@ def _open_campaign(w, log):
         ptext = "; ".join(pr["text"] for pr in promises) or "no particular promises"
         incumbent = " (the sitting president)" if pres and c.id == pres.id else ""
         note(c, w.day, "stood for president")
+        against = None
+        if pres and c.id != pres.id:
+            gr = _grievances(w, pres)
+            if gr:
+                against = [gr[0][2], gr[0][1]]
         log.add(w.day, "candidate", f"{c.name}{incumbent}, {int(c.age(w.day))}, a {c.job or 'retired person'} "
                 f"from {w.regions[c.region].name}, is standing for president, promising: {ptext}.",
-                region=c.region, importance=3, people=[c.id], promises=[pr["text"] for pr in promises])
+                region=c.region, importance=3, people=[c.id], promises=[pr["text"] for pr in promises],
+                against=against, incumbent=bool(incumbent))
     eid = log.add(w.day, "campaign", f"The campaign has begun. {len(runners)} candidates are standing; "
                   f"the vote is on {label(g['election_day'])}.", importance=4, people=[c.id for c in runners])
     g["campaign_event"] = eid
@@ -624,9 +630,51 @@ def _open_campaign(w, log):
                        people=[c.id for c in runners], event=eid, vote_day=g["election_day"])
 
 
+# what people are angry about, and the promise that answers it
+REMEDIES = {
+    "taxes": {"kind": "lower_tax", "text": "to cut taxes"},
+    "tax_up": {"kind": "lower_tax", "text": "to cut taxes"},
+    "festival_refused": {"kind": "festival", "text": "to pay for the festivals"},
+    "festival_unaffordable": {"kind": "festival", "text": "to pay for the festivals"},
+    "hunger": {"kind": "relief", "text": "to feed the hungry"},
+    "scandal": {"kind": "honest", "text": "to keep honest accounts"},
+    "statue": {"kind": "honest", "text": "to spend the treasury on the people, not on statues"},
+}
+
+
+def _grievances(w, pres):
+    """What adults hold against the sitting president: [(kind, count, example text)], most common first."""
+    if not pres:
+        return []
+    t = tally(w, adults(w), about=pres.id, sign=-1)
+    return sorted(((k, v[0], v[1]["t"]) for k, v in t.items()), key=lambda x: -x[1])
+
+
 def _platform(w, c):
-    """Promises grow out of the candidate's own situation and their neighbors' troubles."""
+    """Promises grow out of what people hold against the sitting president, the candidate's
+    own situation, and their neighbors' troubles."""
     hungry, homeless, pop = _situation(w)
+    t = c.traits
+    out = []
+    region = c.region
+    pres = president(w)
+    if pres and c.id != pres.id:
+        # challengers speak to what people hold against the president, each in their own way:
+        # the first takes up the commonest grievance, others look for a cause not yet taken
+        n_adults = max(1, len(adults(w)))
+        taken = {pr["kind"] for cand in w.gov.get("candidates", []) for pr in cand["promises"]}
+        for kind, count, _ in _grievances(w, pres):
+            remedy = REMEDIES.get(kind)
+            if (remedy and count >= 0.1 * n_adults and remedy["kind"] not in taken
+                    and all(pr["kind"] != remedy["kind"] for pr in out)):
+                out.append(dict(remedy, answers=kind))
+        if out:
+            own = [pr for pr in _own_platform(w, c, hungry, homeless) if pr["kind"] not in {o["kind"] for o in out}]
+            return (out + own)[:2]
+    return _own_platform(w, c, hungry, homeless)
+
+
+def _own_platform(w, c, hungry, homeless):
     t = c.traits
     out = []
     region = c.region
@@ -671,6 +719,13 @@ def _vote_score(w, v, c, promises, pres):
             s += 0.15
         elif k == "lower_tax":
             s += 0.1 + 0.2 * v.traits["greed"]
+        elif k == "festival":
+            s += 0.1 * v.traits["sociability"]
+        # a promise that answers this voter's own grievance against the president
+        if pres and c.id != pres.id and pr.get("answers"):
+            m = strongest(w, v, about=pres.id, sign=-1)
+            if m and m["k"] == pr["answers"]:
+                s += 0.35
     if pres and c.id == pres.id:
         s += (v.approval - 0.5) * 1.4 + 0.08 * len(w.gov["kept"])
         s -= 0.07 * w.gov.get("terms", 1)   # people tire of the same face
@@ -721,6 +776,11 @@ def _hold_election(w, log):
     # promises not kept by the end of a term are broken
     if pres:
         for pr in g["promises"]:
+            if pr["kind"] == "honest" and g.get("scandals", 0) == g.get("scandals_at_start", 0):
+                g["kept"].append(pr)
+                log.add(w.day, "promise_kept", f"President {pres.name} kept a campaign promise: {pr['text']}; "
+                        "no scandal touched the term.", importance=3, people=[pres.id], promise=pr["text"])
+                continue
             log.add(w.day, "promise_broken", f"President {pres.name} ends the term without keeping a promise: "
                     f"{pr['text']}.", importance=3, people=[pres.id], promise=pr["text"])
     # supporters: which regions gave the winner the most votes, relative to size
@@ -749,6 +809,7 @@ def _begin_term(w, pid, promises, announce=True):
     g["recall_vote_day"] = None
     g["skims"] = 0
     g["skimmed"] = 0.0
+    g["scandals_at_start"] = g.get("scandals", 0)
     for p in w.people.values():
         p.signed_petition = False
 
@@ -780,6 +841,7 @@ def _petitions(w, log):
         common = tally(w, unhappy, about=pres.id, sign=-1)
         top = sorted(common.items(), key=lambda kv: -kv[1][0])[:3]
         g["petition"] = {"started": w.day, "by": starter.id, "signatures": 0}
+        starter.tags["critic"] = w.day
         note(starter, w.day, f"started a petition to recall President {pres.name}"
              + (f", angered by {grudge['t']}" if grudge else ""))
         starter.signed_petition = True

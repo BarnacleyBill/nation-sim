@@ -68,9 +68,9 @@ def check_issue(txt, day):
             problems.append(f"same wording {n}x: {shape[:90]}")
     for m in re.finditer(r"\b(rose|fell|up|down|climbed|dropped)\s+0%", txt):
         problems.append(f"zero move described as a move: '{txt[max(0, m.start() - 30):m.end() + 10]}'")
-    for bad in ("None", "{", "}", "  ", " ,", " .", "..", "nan", "inf coins"):
+    for bad in ("None", "{", "}", "  ", " ,", " .", "..", " nan", "inf coins"):
         for ln in lines:
-            if bad in ln and not ln.startswith("http"):
+            if bad in ln and not ln.startswith("http") and not (bad == " nan" and not re.search(r"\bnan\b", ln)):
                 problems.append(f"template leftover '{bad}': {ln[:90]}")
                 break
     sname = season(day)

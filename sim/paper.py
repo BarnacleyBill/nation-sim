@@ -150,12 +150,18 @@ def quote(w, wr, region=None, about="president", exclude=()):
     if not pool:
         return ""
     p = wr.rng.choice(pool)
-    job = p.job or "retired"
-    who = f"{esc(p.name)}, a {esc(job)} of {esc(town(w, p.region))}"
+    from .paper_news import who as _who, NEG, POS, _voice
+    from . import memory
+    who = _who(w, p)
     h = w.households[p.household]
     if about == "president" and pres:
         a = p.approval
         pn = esc(pres.given)
+        # people say what they actually remember, when something weighs on them
+        m = memory.strongest(w, p, about=pres.id, sign=-1 if a < 0.5 else 1)
+        if m and memory.strength(w, m) >= 0.12:
+            t = esc(_voice(m["t"]))
+            return _said(wr.pick(NEG if m["f"] < 0 else POS).format(t=t, T=t[:1].upper() + t[1:]), who)
         if a >= 0.75:
             line = wr.pick([f"{pn} has done right by us.", f"I'd vote for {pn} again tomorrow.",
                             f"Things are better than they were. I give {pn} the credit."])
@@ -215,6 +221,20 @@ def _merge_repeats(lines):
 NUMBER_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
 
 
+def community_stories(w, events, wr):
+    """Neighbors helping neighbors."""
+    out = []
+    cols = _group(events, "collection")
+    if cols:
+        out.append({"section": "people", "score": 36, "beat": "people",
+                    "headline": "Neighbors Rally Round" if len(cols) == 1 else "Collections for the Bereaved",
+                    "paras": [esc(e["summary"]) for e in cols]})
+    for e in _group(events, "food_shared"):
+        out.append({"section": "land", "score": 50, "beat": "land",
+                    "headline": f"Grain Shared in {rname(w, e['region'])}", "paras": [esc(e["summary"])]})
+    return out
+
+
 def _group(events, *types):
     return [e for e in events if e["type"] in types]
 
@@ -271,8 +291,12 @@ def articles(w, st, events, wr):
             if not cp:
                 continue
             ptxt = ("; ".join(esc(x) for x in proms)) or "nothing in particular"
-            paras.append(f"<b>{esc(cp.name)}</b>, {int(cp.age(w.day))}, a {esc(cp.job or 'retired person')} of "
-                         f"{esc(town(w, cp.region))}, promises {ptxt}.")
+            line = (f"<b>{esc(cp.name)}</b>, {int(cp.age(w.day))}, a {esc(cp.job or 'retired person')} of "
+                    f"{esc(town(w, cp.region))}, promises {ptxt}.")
+            ag = c["data"].get("against")
+            if ag:
+                line += f" {esc(cp.given)} speaks for the {ag[1]} people still angry about {esc(ag[0])}."
+            paras.append(line)
         g = w.gov
         paras.append(f"The vote will be held in {label(g['election_day'])}.")
         out.append({"section": "front", "score": 80, "headline": wr.pick(["The Race Is On", "Candidates Declare",
@@ -306,10 +330,18 @@ def articles(w, st, events, wr):
         need = int(len([p for p in w.people.values() if p.age(w.day) >= C.ADULT_AGE]) * C.PETITION_SHARE) + 1
         paras = [f"{esc(starter)} of {esc(rname(w, e['region']))} has begun a {wr.word('petition', 'recall petition', e['region'])} "
                  f"against {esc(pn)}. It needs {need} names within four weeks to force a vote."]
-        q = quote(w, wr, region=e["region"])
+        if e["data"].get("reason"):
+            paras.append(f"{esc(starter.split()[0])} says it was {esc(e['data']['reason'])} that settled the matter.")
+        from .paper_news import grievance_line, memory_quote
+        gl = grievance_line(w, w.people.get(w.president))
+        if gl:
+            paras.append(gl)
+        q = memory_quote(w, wr, region=e["region"], sign=-1, exclude=e["people"]) or quote(w, wr, region=e["region"])
         if q:
             paras.append(q)
-        out.append({"section": "front", "score": 75, "headline": wr.pick(["Petition to Recall the President",
+        same_week_vote = any(x["type"] == "recall_called" for x in events)
+        out.append({"section": "front", "score": 87 if same_week_vote else 75,
+                    "headline": wr.pick(["Petition to Recall the President",
                                                                           "Names Gathered Against the President"]),
                     "paras": paras, "beat": "politics"})
     for e in _group(events, "recall_called", "recalled", "recall_failed", "petition_failed"):
@@ -329,9 +361,13 @@ def articles(w, st, events, wr):
         if e["type"] == "works_begun":
             kind = e["data"].get("kind")
             concept = {"house": "public_house"}.get(kind, kind)
+            from .paper_news import because
             text = (f"President {esc(person_name(w, e['people'][0]))} has ordered "
                     f"{wr.word(concept, C.FACILITIES[kind]['name'], e['region'])} built in {esc(rname(w, e['region']))}, "
-                    f"at a cost of {e['data'].get('cost', 0):.0f} coins.")
+                    f"at a cost of {e['data'].get('cost', 0):.0f} coins{because(e['data'].get('why'))}.")
+        elif e["type"] in ("relief", "subsidy", "price_cap", "mint", "tax_up", "tax_down") and e["data"].get("why"):
+            from .paper_news import because
+            text = text.rstrip(".") + because(e["data"]["why"]) + "."
         if e["type"] == "tax_up":
             text = text.replace("raised taxes", f"raised {wr.word('tax', 'taxes')}")
         gov_lines.append(text)
@@ -508,7 +544,8 @@ def words_corner(w, events, wr):
 
 def _letter_options(w, p, week_events, price_moves, pres):
     """Every letter this citizen could truthfully write this week, as (kind, text)."""
-    out = []
+    from .paper_news import memory_letters
+    out = memory_letters(w, p, pres)
     h = w.households[p.household]
     town_ = esc(town(w, p.region))
     region_ = esc(rname(w, p.region))
@@ -607,8 +644,10 @@ def _letter_options(w, p, week_events, price_moves, pres):
         elif g > 0 and p.job != "farmer":
             out.append(("price_dear", f"Sir, grain costs {g:.0%} more than last week. How are working families "
                                       "to keep up?"))
-    # opinions of the president
-    if pres and p.approval < 0.2:
+    # opinions of the president, for those with no particular memory to point to
+    if out and out[0][0] in ("grievance", "thanks"):
+        pass
+    elif pres and p.approval < 0.2:
         out.append(("against", wr_pick_static(p.id, [
             f"Sir, I have lost all faith in President {pn}. The sooner the people are asked again, the better.",
             f"Sir, I would like it known that not everyone in {region_} is content to be governed by {pn}."])))
@@ -832,7 +871,9 @@ def publish(w, log, out_dir, stats, stats_prev=None):
     wr = Writer(w, rng)
     from . import paper_extra as X
     follow = X.threads(w, st, events, wr)
-    stories = articles(w, st, events, wr) + follow + X.sports(w, events, wr)
+    from . import paper_news as N
+    stories = (articles(w, st, events, wr) + follow + X.sports(w, events, wr) + N.followups(w, st, events, wr)
+               + community_stories(w, events, wr))
     price_moves = X.price_moves(w, stats_prev)
     for extra in (X.market_trend(w, st, price_moves), X.week_roundup(w, events)):
         if extra:

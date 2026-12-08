@@ -1,7 +1,7 @@
 """The daily loop that moves the nation forward."""
 from . import config as C
 from . import economy, society, lifecycle, weather, government, language, inventions, leisure, arts, upgrade, works
-from . import memory, stories
+from . import memory, stories, community
 from .calendar import is_week_start, is_week_end, season, label
 
 
@@ -73,6 +73,13 @@ def _week_end(w, log):
                                    region=region, event=eid, peak=n, count=n)
             elif st and st["status"] == "open":
                 stories.update(w, key, f"{n} going hungry", event=eid, count=n, peak=max(n, st["data"]["peak"]))
+            if n >= 10:
+                community.share_food(w, log, region, eid)
+    pres_id = w.president
+    if pres_id is not None:
+        for p in w.people.values():
+            if p.hunger >= 5 and p.age(w.day) >= C.ADULT_AGE:
+                memory.remember(w, p, "hunger", -0.6, "the family going hungry", about=pres_id, weight=0.5)
     for st in stories.open_stories(w, "hunger"):
         if hungry.get(st["region"], 0) < 3:
             stories.close(w, st["key"], "the hunger has eased", count=hungry.get(st["region"], 0))
@@ -81,6 +88,8 @@ def _week_end(w, log):
         if w.day - st["began"] >= 28:
             now = sum(p.approval for p in w.people.values()) / max(1, len(w.people))
             stories.close(w, st["key"], "talked out", approval_after=round(now, 3))
+    community.weekly(w, log)
+    community.mark_characters(w)
     memory.tidy(w)
     stories.tidy(w)
     worked, slack = w.week.get("work_days", 0), w.week.get("slack_days", 0)

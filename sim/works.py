@@ -165,7 +165,7 @@ def _wear(w, log, f):
         f["mending"] = True
         eid = log.add(w.day, "works_mending", f"People in {region.name} have begun mending {_the(name)} on their "
                       "slack days.", region=f["region"], importance=2, kind=f["kind"])
-        stories.open_story(w, key, "mending", f"mending {_the(name)} in {region.name}", region=f["region"],
+        stories.open_story(w, key, "mending", f"mending {_the(name)}", region=f["region"],
                            event=eid, work=f["kind"])
     if f["wear"] >= 1.0 and f["status"] == "done":
         f["status"] = "disrepair"

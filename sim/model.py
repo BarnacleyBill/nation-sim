@@ -42,6 +42,7 @@ class Person:
     leisure: float = 0.5          # how rested and entertained, 0 to 1
     art_progress: float = 0.0
     memories: list = field(default_factory=list)  # what they remember, and how they felt (see memory.py)
+    tags: dict = field(default_factory=dict)      # things they are known for -> day last earned (community.py)
 
     @property
     def name(self):
@@ -122,6 +123,7 @@ class World:
     fill_rate: dict = field(default_factory=dict)     # good -> share of what buyers asked for that they got
     demand: dict = field(default_factory=dict)        # good -> units households want per day (smoothed)
     stories: dict = field(default_factory=dict)       # ongoing stories, see stories.py
+    characters: dict = field(default_factory=dict)    # people worth following -> their roles (community.py)
     gov: dict = field(default_factory=dict)           # government state, see government.py
     facilities: dict = field(default_factory=dict)    # "id" -> public works built or under way
     language: dict = field(default_factory=dict)      # see language.py

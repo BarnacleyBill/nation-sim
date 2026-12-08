@@ -440,13 +440,103 @@ def write_stats(w, log, out_dir, stats):
     h.append("<div class='section'><h4>Recent changes to the simulation</h4><ul class='note'>"
              + "".join(f"<li><b>{esc(v)}</b> ({esc(d)}): {esc(t)}</li>" for v, d, t in version.CHANGES[:3])
              + "</ul></div>")
-    h.append("<div class='nav'><a href='../paper/index.html'>Read the paper</a> | <a href='../index.html'>Home</a></div>")
+    h.append("<div class='nav'><a href='../paper/index.html'>Read the paper</a> | "
+             "<a href='storylines.html'>Storylines and people</a> | <a href='../index.html'>Home</a></div>")
     h.append("</div></body></html>")
     sdir = os.path.join(out_dir, "stats")
     os.makedirs(sdir, exist_ok=True)
     with open(os.path.join(sdir, "index.html"), "w", encoding="utf-8") as f:
         f.write("".join(h))
+    _storylines(w, sdir, s)
     _home(w, out_dir, s)
+
+
+STORY_KINDS = {"works": "Public works", "mending": "Mending", "petition": "Petitions", "election": "Elections",
+               "hunger": "Hunger", "festival_row": "Festivals", "feud": "Feuds"}
+
+
+def _story_status(w, st):
+    d = st["data"]
+    if st["kind"] == "works" and st["status"] == "open":
+        return f"about {d.get('progress', 0):.0%} done" + (", running late" if d.get("late") else "")
+    if st["kind"] == "petition" and st["status"] == "open":
+        return f"{d.get('signatures', 0)} of {d.get('needed', '?')} names"
+    if st["kind"] == "hunger" and st["status"] == "open":
+        return f"{d.get('count', 0)} going hungry (worst: {d.get('peak', 0)})"
+    if st["kind"] == "election" and st["status"] == "open":
+        return f"vote on {label(d.get('vote_day', w.day))}"
+    if st["kind"] == "feud" and st["status"] == "open":
+        return "came to blows" if d.get("blows") else "not speaking"
+    return ""
+
+
+def _storylines(w, sdir, s):
+    """What is going on, what has ended lately, and the people worth following."""
+    from .community import describe
+    h = [f"<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' "
+         f"content='width=device-width,initial-scale=1'><title>{esc(w.nation_name)}: storylines</title>"
+         f"<style>{CSS}{EXTRA_CSS}</style></head><body><div class='page'>"
+         f"<div class='mast'><h1>Storylines</h1><div class='sub'>{esc(w.nation_name)}, {esc(s['label'])}</div></div>",
+         "<p class='note'>What is unfolding across the nation, what ended in the last season, and the people "
+         "worth following. Updated every week.</p>"]
+    open_ = sorted((x for x in w.stories.values() if x["status"] == "open"), key=lambda x: -x["began"])
+    recent = sorted((x for x in w.stories.values() if x["status"] == "closed"
+                     and w.day - (x["ended"] or 0) <= C.DAYS_PER_SEASON), key=lambda x: -(x["ended"] or 0))
+
+    def where(x):
+        return f" in {esc(w.regions[x['region']].name)}" if x.get("region") in w.regions else ""
+
+    def item(x, closed):
+        title = esc(x["title"])
+        title = title[:1].upper() + title[1:]
+        line = f"<b>{title}</b>{where(x)}: began {esc(label(x['began']))}"
+        if closed:
+            line += f"; ended {esc(label(x['ended']))}, {esc(x['outcome'] or '')}"
+        else:
+            status = _story_status(w, x)
+            if status:
+                line += f"; {esc(status)}"
+            news = [u for u in x["updates"][1:] if u[2] != "began"][-1:]
+            if news:
+                line += f". Latest: {esc(news[0][2])} ({esc(label(news[0][0]))})"
+        return f"<li>{line}.</li>"
+
+    for heading, items, closed in (("Going on now", open_, False), ("Ended this past season", recent, True)):
+        h.append(f"<div class='section'><h4>{heading}</h4>")
+        if not items:
+            h.append("<p class='note'>Nothing at the moment.</p></div>")
+            continue
+        by_kind = {}
+        for x in items:
+            by_kind.setdefault(x["kind"], []).append(x)
+        for kind, xs in by_kind.items():
+            h.append(f"<p><b>{esc(STORY_KINDS.get(kind, kind.title()))}</b></p><ul>"
+                     + "".join(item(x, closed) for x in xs[:12]) + "</ul>")
+        h.append("</div>")
+    # people worth following
+    h.append("<div class='section'><h4>People worth following</h4>")
+    chars = [(w.people[int(k)], v) for k, v in w.characters.items() if int(k) in w.people]
+    order = ["president", "candidate", "former_president", "critic", "organizer", "peacemaker", "champion",
+             "artist", "feuding", "wealthy", "eldest"]
+    chars.sort(key=lambda pv: min(order.index(r.split(":")[0]) if r.split(":")[0] in order else 99
+                                  for r in pv[1]))
+    if not chars:
+        h.append("<p class='note'>No one stands out yet.</p>")
+    rows = []
+    for p, roles in chars[:30]:
+        recent_life = "; ".join(esc(t) for d, t in p.life[-3:])
+        rows.append(f"<tr><td><b>{esc(p.name)}</b>, {int(p.age(w.day))}</td><td>{esc(describe(w, p.id))}</td>"
+                    f"<td>{esc(p.job or 'no trade')}, {esc(w.regions[p.region].town)}</td>"
+                    f"<td class='chg'>{recent_life}</td></tr>")
+    if rows:
+        h.append("<table><tr><th>Who</th><th>Known as</th><th>Trade and town</th><th>Lately</th></tr>"
+                 + "".join(rows) + "</table>")
+    h.append("</div>")
+    h.append("<div class='nav'><a href='index.html'>The state of the nation</a> | "
+             "<a href='../paper/index.html'>Read the paper</a> | <a href='../index.html'>Home</a></div>")
+    h.append("</div></body></html>")
+    with open(os.path.join(sdir, "storylines.html"), "w", encoding="utf-8") as f:
+        f.write("".join(h))
 
 
 def _home(w, out_dir, stats):
@@ -457,6 +547,7 @@ def _home(w, out_dir, stats):
             f"<div class='sub'>{esc(stats['label'])} &middot; {stats['population']} people</div></div>"
             f"<ul style='font-size:20px'><li><a href='paper/index.html'>The {esc(paper_word)}</a>, the latest issue</li>"
             f"<li><a href='paper/archive.html'>Every issue</a></li>"
-            f"<li><a href='stats/index.html'>The state of the nation</a></li></ul></div></body></html>")
+            f"<li><a href='stats/index.html'>The state of the nation</a></li>"
+            f"<li><a href='stats/storylines.html'>Storylines and people</a></li></ul></div></body></html>")
     with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)

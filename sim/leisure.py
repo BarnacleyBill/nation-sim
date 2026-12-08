@@ -45,6 +45,9 @@ def rest_day(w, log):
     elif week == MIDWINTER_WEEK:
         festival = "midwinter"
     held = _festival(w, log, festival) if festival else set()
+    if held:
+        from . import community
+        community.make_peace_at_festival(w, log, held)
 
     tavern_goers = {}
     for p in list(w.people.values()):
@@ -118,16 +121,19 @@ def _tavern(w, log, region, goers):
                 p.approval += (mid - p.approval) * 0.05
                 other.approval += (mid - other.approval) * 0.05
             # drink and old grudges make for quarrels
-            if drank and before < 0.05 and rng.random() < 0.007:
+            chance = 0.12 if before <= -0.3 else 0.007
+            if drank and before < 0.05 and rng.random() < chance:
                 for x, y in ((p, other), (other, p)):
                     x.friends[str(y.id)] = max(-1.0, x.friends.get(str(y.id), 0.0) - 0.35)
-                if p.friends[str(other.id)] <= -0.3 and before > -0.3:
+                if p.friends[str(other.id)] <= -0.3:
                     imp = 2 if _notable(w, p) or _notable(w, other) else 1
-                    log.add(w.day, "tavern_quarrel", f"Words were exchanged at the tavern in "
-                            f"{w.regions[region].town} between {p.name} and {other.name}, and not kindly.",
-                            region=region, importance=imp, people=[p.id, other.id])
+                    eid = log.add(w.day, "tavern_quarrel", f"Words were exchanged at the tavern in "
+                                  f"{w.regions[region].town} between {p.name} and {other.name}, and not kindly.",
+                                  region=region, importance=imp, people=[p.id, other.id])
                     note(p, w.day, f"fell out with {other.name} at the tavern")
                     note(other, w.day, f"fell out with {p.name} at the tavern")
+                    from . import community
+                    community.quarrel(w, log, p, other, w.regions[region].town, eid)
 
 
 def _notable(w, p):
@@ -158,6 +164,8 @@ def _festival(w, log, kind):
         ratio = w.treasury / max(1.0, cost)
         refuse = max(0.02, 0.1 + 0.45 * t["greed"] - 0.3 * t["warmth"] - 0.1 * t["ambition"]
                      - 0.02 * min(ratio, 10))
+        if any(pr["kind"] == "festival" for pr in w.gov.get("promises", [])):
+            refuse *= 0.2   # it was a campaign promise
         if w.rng.random() < refuse:
             reason = "refused"
     if reason:
@@ -192,6 +200,8 @@ def _festival(w, log, kind):
         return _village_feasts(w, log, kind, cost, cause=eid)
     w.treasury -= cost
     w.count("treasury_out", cost)
+    from .government import _keep_promise
+    _keep_promise(w, log, pres, "festival")
     for p in w.people.values():
         if p.traits["sociability"] > 0.55:
             remember(w, p, "festival", 0.6, f"the {name} the president paid for", about=pres.id,

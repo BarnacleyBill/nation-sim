@@ -253,6 +253,18 @@ def region_report(w, st, stats, wr):
     q = quote(w, wr, region=r, about="life")
     if q:
         paras.append(q)
+    # and what is on their minds about the government
+    from .paper_news import memory_quote
+    a = mood.get("approval", 0.5)
+    q2 = memory_quote(w, wr, region=r, sign=-1 if a < 0.5 else 1)
+    if q2:
+        paras.append(q2)
+    # neighbors who stand out
+    from .community import describe
+    known = [p for p in ps if str(p.id) in w.characters and p.id != w.president][:2]
+    if known:
+        paras.append("Folk here will point out " + " and ".join(
+            f"{esc(p.name)}, {esc(describe(w, p.id))}" for p in known) + ".")
     return {"section": "region", "score": 0, "beat": "people", "headline": f"Around the Nation: {reg.name}",
             "paras": paras}
 
@@ -263,18 +275,30 @@ def profile(w, st, wr):
     pool = [p for p in w.people.values() if p.age(w.day) >= 25 and p.id not in done and len(p.life) >= 5]
     if not pool:
         return None
-    pool.sort(key=lambda p: len(p.life) + 4 * p.reputation + wr.rng.random() * 3, reverse=True)
+    # people the nation knows of come first
+    pool.sort(key=lambda p: len(p.life) + 4 * p.reputation + 6 * (str(p.id) in w.characters)
+              + wr.rng.random() * 3, reverse=True)
     p = pool[0]
     st["profiled"].append(p.id)
     st["profiled"] = st["profiled"][-300:]
     he, him, his = pron(p.sex)
+    from .community import describe
+    known = describe(w, p.id)
     paras = [f"{esc(p.name)} is {int(p.age(w.day))} and lives in {esc(town(w, p.region))}"
-             + (f", where {he} works as a {esc(p.job)}." if p.job else ".")]
+             + (f", where {he} works as a {esc(p.job)}" if p.job else "")
+             + (f". {he.capitalize()} is {esc(known)}." if known else ".")]
     shown = 0
-    last_job_line = None
+    quarrels, moves = [], []
     for day, text in p.life:
         if text.startswith("became a "):
-            last_job_line = (day, text)
+            continue
+        if text.startswith("fell out with ") and text.endswith(" at the tavern"):
+            quarrels.append(text[len("fell out with "):-len(" at the tavern")])
+            continue
+        if text.startswith("moved with the household from "):
+            moves.append((day, text))
+            continue
+        if shown >= 6:
             continue
         if text.startswith("born"):
             when = (f"in {esc(label(day).split(',')[0])}" if day >= st.get("founded", 0)
@@ -283,8 +307,28 @@ def profile(w, st, wr):
         else:
             paras.append(f"In {esc(label(day).split(',')[0])}, {he} {esc(text)}.")
         shown += 1
-        if shown >= 6:
-            break
+    if moves:
+        day, text = moves[-1]
+        paras.append(f"{he.capitalize()} has moved {len(moves)} times; most recently, in "
+                     f"{esc(label(day).split(',')[0])}, {he} {esc(text)}." if len(moves) > 1 else
+                     f"In {esc(label(day).split(',')[0])}, {he} {esc(text)}.")
+    if quarrels:
+        names = sorted(set(quarrels))
+        who_ = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        paras.append(f"{he.capitalize()} has a temper after a drink: {he} has fallen out with {esc(who_)} "
+                     "at the tavern." if len(quarrels) > 1 else f"{he.capitalize()} once fell out with "
+                     f"{esc(who_)} at the tavern.")
+    # what weighs on them most
+    from . import memory
+    m = memory.strongest(w, p)
+    if m and memory.strength(w, m) >= 0.15:
+        from .paper_news import _voice
+        about = m["a"]
+        whom = ""
+        if about.isdigit() and int(about) == w.president and "president" not in m["t"]:
+            whom = ", which still colors how " + he + " sees the president"
+        paras.append(f"Asked what has stayed with {him} lately, {he} spoke of {esc(_voice(m['t']))}"
+                     f"{whom}.")
     paras.append(quote_from(w, wr, p))
     return {"section": "profile", "score": 0, "beat": "people", "headline": f"A Life in {w.nation_name}: {p.name}",
             "paras": paras}
@@ -446,6 +490,14 @@ def arts_section(w, st, events, wr):
     return {"section": "arts", "score": 0, "beat": "people", "headline": "Arts and Songs", "paras": items}
 
 
+TAVERN_LINES = [
+    "Words were exchanged at the tavern in {t} between {pair}, and not kindly.",
+    "At the tavern in {t}, {pair} had to be pulled apart.",
+    "In {t}, {pair} left the tavern on worse terms than they arrived.",
+    "There was shouting at the tavern in {t}, between {pair}.",
+]
+
+
 def taverns(events):
     """Quarrels at the taverns, one line per town."""
     by_town = {}
@@ -461,7 +513,7 @@ def taverns(events):
         if town_ is None:
             out.extend(esc(x) for x in pairs)
         elif len(pairs) == 1:
-            out.append(esc(f"Words were exchanged at the tavern in {town_} between {pairs[0]}, and not kindly."))
+            out.append(esc(TAVERN_LINES[len(out) % len(TAVERN_LINES)].format(t=town_, pair=pairs[0])))
         else:
             out.append(esc(f"It was a quarrelsome week at the tavern in {town_}: " + "; ".join(pairs[:-1])
                            + f"; and {pairs[-1]} all had words."))

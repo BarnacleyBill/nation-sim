@@ -192,8 +192,8 @@ def kill(w, log, p, cause):
     else:
         desc = f"a {p.job}" if p.job else ("a child" if age < 14 else "")
         who = f"{p.name}, {age}" + (f", {desc}" if desc else "") + f", of {town}"
-    log.add(w.day, "death", f"{who}, {cause}.", region=region, importance=importance,
-            people=[p.id], age=age, cause=cause, was_president=(w.president == p.id))
+    eid = log.add(w.day, "death", f"{who}, {cause}.", region=region, importance=importance,
+                  people=[p.id], age=age, cause=cause, was_president=(w.president == p.id))
     if w.president == p.id:
         w.president = None
         from .government import on_president_died
@@ -202,6 +202,8 @@ def kill(w, log, p, cause):
     if not hh:
         return
     hh.members.remove(p.id)
+    from . import community
+    community.after_death(w, log, p.id, spouse, eid)
     if not hh.members:
         heirs = []
         for c in p.children:
