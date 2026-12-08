@@ -12,6 +12,7 @@ import math
 
 from . import config as C
 from .economy import workers_of, slack_today, producer_counts, labor_rate, labor_mult, is_rest_day
+from . import stories
 
 MATERIALS = ("stone", "timber")
 
@@ -159,14 +160,18 @@ def _wear(w, log, f):
     f["wear"] = min(1.0, f.get("wear", 0.0) + C.WEAR_PER_DAY)
     region = w.regions[f["region"]]
     name = C.FACILITIES[f["kind"]]["name"]
+    key = f"mend:{f.get('event', f['region'] + f['kind'])}"
     if f["wear"] >= C.MEND_AT and not f.get("mending"):
         f["mending"] = True
-        log.add(w.day, "works_mending", f"People in {region.name} have begun mending {_the(name)} on their "
-                "slack days.", region=f["region"], importance=2, kind=f["kind"])
+        eid = log.add(w.day, "works_mending", f"People in {region.name} have begun mending {_the(name)} on their "
+                      "slack days.", region=f["region"], importance=2, kind=f["kind"])
+        stories.open_story(w, key, "mending", f"mending {_the(name)} in {region.name}", region=f["region"],
+                           event=eid, work=f["kind"])
     if f["wear"] >= 1.0 and f["status"] == "done":
         f["status"] = "disrepair"
-        log.add(w.day, "works_disrepair", f"{_the(name).capitalize()} in {region.name} has fallen into disrepair "
-                "and is no longer much use.", region=f["region"], importance=3, kind=f["kind"])
+        eid = log.add(w.day, "works_disrepair", f"{_the(name).capitalize()} in {region.name} has fallen into "
+                      "disrepair and is no longer much use.", region=f["region"], importance=3, kind=f["kind"])
+        stories.update(w, key, "fell into disrepair", event=eid)
 
 
 def _mend_day(w, log, fid, f, crews):
@@ -187,14 +192,17 @@ def _mend_day(w, log, fid, f, crews):
             w.count("mend_days", len(crew))
             region = w.regions[f["region"]]
             name = C.FACILITIES[f["kind"]]["name"]
+            key = f"mend:{f.get('event', f['region'] + f['kind'])}"
             if f["status"] == "disrepair" and f["wear"] < C.MEND_AT:
                 f["status"] = "done"
-                log.add(w.day, "works_restored", f"{_the(name).capitalize()} in {region.name} is in use again "
-                        "after mending.", region=f["region"], importance=2, kind=f["kind"])
+                eid = log.add(w.day, "works_restored", f"{_the(name).capitalize()} in {region.name} is in use again "
+                              "after mending.", region=f["region"], importance=2, kind=f["kind"])
+                stories.update(w, key, "in use again", event=eid)
             if f["wear"] <= 0.02:
                 f["mending"] = False
-                log.add(w.day, "works_mended", f"People in {region.name} have finished mending {_the(name)}.",
-                        region=f["region"], importance=2, kind=f["kind"])
+                eid = log.add(w.day, "works_mended", f"People in {region.name} have finished mending {_the(name)}.",
+                              region=f["region"], importance=2, kind=f["kind"])
+                stories.close(w, key, "mended", event=eid)
                 return
     # the treasury orders what the rest of the mending needs, a little at a time
     for g in MATERIALS:

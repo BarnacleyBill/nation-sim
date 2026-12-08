@@ -14,6 +14,8 @@ from . import config as C
 from .calendar import season, week_of_year
 from .economy import drinks, labor_rate
 from .model import note
+from .memory import remember
+from . import stories
 
 SPORTS = {
     "wrestling": {"peak": 26, "width": 9, "max_age": 45, "name": "wrestling"},
@@ -171,15 +173,29 @@ def _festival(w, log, kind):
             text = (f"President {pres.name} refused to pay for a {name} this year, though the treasury holds "
                     f"{treasury} coins and the festival would have cost {cost:.0f}.")
             hit = 0.12
-        log.add(w.day, "festival_skipped", text, importance=4 if reason == "refused" else 3,
-                people=[pres.id] if pres else [], cost=round(cost, 1), treasury=treasury, reason=reason,
-                kind=kind)
+        eid = log.add(w.day, "festival_skipped", text, importance=4 if reason == "refused" else 3,
+                      people=[pres.id] if pres else [], cost=round(cost, 1), treasury=treasury, reason=reason,
+                      kind=kind)
+        before = sum(p.approval for p in w.people.values()) / max(1, len(w.people))
         for p in w.people.values():
             # the warm and sociable mind most of all
             p.approval = max(0.0, p.approval - hit * (0.6 + 0.4 * p.traits["sociability"]))
-        return _village_feasts(w, log, kind, cost)
+            if pres and reason == "refused":
+                remember(w, p, "festival_refused", -0.9, f"the president refusing to pay for the {name}",
+                         about=pres.id, weight=0.45 + 0.4 * p.traits["sociability"], event=eid)
+            elif pres and reason == "treasury" and p.traits["sociability"] > 0.6:
+                remember(w, p, "festival_unaffordable", -0.3, f"an empty treasury meaning no {name}",
+                         about=pres.id, weight=0.2, event=eid)
+        if reason == "refused":
+            stories.open_story(w, f"festival:{w.day}", "festival_row", f"the cancelled {name}",
+                               people=[pres.id], event=eid, approval_before=round(before, 3), festival=kind)
+        return _village_feasts(w, log, kind, cost, cause=eid)
     w.treasury -= cost
     w.count("treasury_out", cost)
+    for p in w.people.values():
+        if p.traits["sociability"] > 0.55:
+            remember(w, p, "festival", 0.6, f"the {name} the president paid for", about=pres.id,
+                     weight=0.2 + 0.3 * p.traits["sociability"])
     # the feast itself: grain, meat and ale bought from the households with the most to spare
     from .economy import buy_from_households
     left = cost
@@ -216,7 +232,7 @@ def _capital(w):
     return max(w.regions, key=lambda r: sum(1 for p in w.people.values() if p.region == r))
 
 
-def _village_feasts(w, log, kind, national_cost):
+def _village_feasts(w, log, kind, national_cost, cause=None):
     """Towns put on a feast themselves. Households give what they can spare: the better-off
     give more, the poor give nothing. Someone always steps up to organize it."""
     from .economy import buy_from_households
@@ -254,9 +270,15 @@ def _village_feasts(w, log, kind, national_cost):
         feast = "harvest feast" if kind == "harvest" else "midwinter feast"
         note(organizer, w.day, f"organized the {feast} in {place} when the government would not pay")
         organizer.reputation = min(1.0, organizer.reputation + 0.05)
-        log.add(w.day, "village_feast", f"The people of {place} held their own {feast}, paid for by "
-                f"{len(givers)} households and organized by {organizer.name}.", region=region, importance=3,
-                people=[organizer.id], kind=kind, purse=round(purse, 1), givers=len(givers))
+        eid = log.add(w.day, "village_feast", f"The people of {place} held their own {feast}, paid for by "
+                      f"{len(givers)} households and organized by {organizer.name}.", region=region, importance=3,
+                      people=[organizer.id], kind=kind, purse=round(purse, 1), givers=len(givers), cause=cause)
+        for p in people:
+            if p.id != organizer.id and p.age(w.day) >= C.ADULT_AGE:
+                remember(w, p, "organized_feast", 0.7, f"organizing the {feast} in {place}", about=organizer.id,
+                         weight=0.3, event=eid)
+        stories.update(w, f"festival:{w.day}", f"{place} held its own feast, organized by {organizer.name}",
+                       event=eid)
         _mingle(w, people)
         _contests(w, log, region if kind == "harvest" else None, kind)
         held.update(w.regions if kind != "harvest" else [region])

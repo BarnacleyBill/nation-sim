@@ -1,6 +1,7 @@
 """The daily loop that moves the nation forward."""
 from . import config as C
 from . import economy, society, lifecycle, weather, government, language, inventions, leisure, arts, upgrade, works
+from . import memory, stories
 from .calendar import is_week_start, is_week_end, season, label
 
 
@@ -62,8 +63,26 @@ def _week_end(w, log):
             hungry[p.region] = hungry.get(p.region, 0) + 1
     for region, n in hungry.items():
         if n >= 5:
-            log.add(w.day, "hunger", f"{n} people in {w.regions[region].name} are going hungry.",
-                    region=region, importance=4 if n >= 20 else 3, count=n)
+            eid = log.add(w.day, "hunger", f"{n} people in {w.regions[region].name} are going hungry.",
+                          region=region, importance=4 if n >= 20 else 3, count=n,
+                          grain_price=round(w.prices["grain"], 3))
+            key = f"hunger:{region}"
+            st = stories.get(w, key)
+            if n >= 10 and not (st and st["status"] == "open"):
+                stories.open_story(w, f"hunger:{region}", "hunger", f"hunger in {w.regions[region].name}",
+                                   region=region, event=eid, peak=n, count=n)
+            elif st and st["status"] == "open":
+                stories.update(w, key, f"{n} going hungry", event=eid, count=n, peak=max(n, st["data"]["peak"]))
+    for st in stories.open_stories(w, "hunger"):
+        if hungry.get(st["region"], 0) < 3:
+            stories.close(w, st["key"], "the hunger has eased", count=hungry.get(st["region"], 0))
+    # a cancelled festival is talked about for a month, then the paper can say what it cost the president
+    for st in stories.open_stories(w, "festival_row"):
+        if w.day - st["began"] >= 28:
+            now = sum(p.approval for p in w.people.values()) / max(1, len(w.people))
+            stories.close(w, st["key"], "talked out", approval_after=round(now, 3))
+    memory.tidy(w)
+    stories.tidy(w)
     worked, slack = w.week.get("work_days", 0), w.week.get("slack_days", 0)
     w.gov["slack_share"] = round(slack / max(1, worked + slack), 3)
     log.weekly(w.day, weekly_stats(w))

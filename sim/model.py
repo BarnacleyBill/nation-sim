@@ -41,6 +41,7 @@ class Person:
     life: list = field(default_factory=list)      # [day, text] milestones
     leisure: float = 0.5          # how rested and entertained, 0 to 1
     art_progress: float = 0.0
+    memories: list = field(default_factory=list)  # what they remember, and how they felt (see memory.py)
 
     @property
     def name(self):
@@ -120,6 +121,7 @@ class World:
     sell_through: dict = field(default_factory=dict)  # good -> share of goods offered that sold
     fill_rate: dict = field(default_factory=dict)     # good -> share of what buyers asked for that they got
     demand: dict = field(default_factory=dict)        # good -> units households want per day (smoothed)
+    stories: dict = field(default_factory=dict)       # ongoing stories, see stories.py
     gov: dict = field(default_factory=dict)           # government state, see government.py
     facilities: dict = field(default_factory=dict)    # "id" -> public works built or under way
     language: dict = field(default_factory=dict)      # see language.py

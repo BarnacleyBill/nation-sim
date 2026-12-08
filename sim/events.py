@@ -32,10 +32,17 @@ class EventLog:
         self.db = sqlite3.connect(path)
         self.db.executescript(SCHEMA)
         self.pending = []
+        row = self.db.execute("SELECT MAX(id) FROM events").fetchone()
+        self.next_id = (row[0] or 0) + 1
 
     def add(self, day, type_, summary, region=None, importance=1, people=(), **data):
-        self.pending.append((day, type_, region, importance,
+        """Record an event and return its id, so later events can say what caused them
+        (pass cause=<id>)."""
+        eid = self.next_id
+        self.next_id += 1
+        self.pending.append((eid, day, type_, region, importance,
                              json.dumps(list(people)), json.dumps(data), summary))
+        return eid
 
     def weekly(self, day, data):
         self.flush()
@@ -46,20 +53,30 @@ class EventLog:
     def flush(self):
         if self.pending:
             self.db.executemany(
-                "INSERT INTO events(day,type,region,importance,people,data,summary) "
-                "VALUES (?,?,?,?,?,?,?)", self.pending)
+                "INSERT INTO events(id,day,type,region,importance,people,data,summary) "
+                "VALUES (?,?,?,?,?,?,?,?)", self.pending)
             self.db.commit()
             self.pending = []
 
     def between(self, start_day, end_day, min_importance=1):
         self.flush()
         cur = self.db.execute(
-            "SELECT day,type,region,importance,people,data,summary FROM events "
+            "SELECT day,type,region,importance,people,data,summary,id FROM events "
             "WHERE day BETWEEN ? AND ? AND importance >= ? ORDER BY day, id",
             (start_day, end_day, min_importance))
         return [dict(day=r[0], type=r[1], region=r[2], importance=r[3],
-                     people=json.loads(r[4]), data=json.loads(r[5]), summary=r[6])
+                     people=json.loads(r[4]), data=json.loads(r[5]), summary=r[6], id=r[7])
                 for r in cur]
+
+    def get(self, eid):
+        """One event by id, or None."""
+        self.flush()
+        r = self.db.execute("SELECT day,type,region,importance,people,data,summary,id FROM events WHERE id=?",
+                            (eid,)).fetchone()
+        if not r:
+            return None
+        return dict(day=r[0], type=r[1], region=r[2], importance=r[3], people=json.loads(r[4]),
+                    data=json.loads(r[5]), summary=r[6], id=r[7])
 
     def recent_weeks(self, n=2):
         self.flush()

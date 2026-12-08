@@ -16,6 +16,13 @@ from . import config as C
 from .model import note
 from .calendar import label
 from .economy import labor_rate, house_price, food_need, food_stock, has_facility
+from .memory import remember, strongest, tally
+from . import stories
+
+
+def _short(name):
+    """'a public house for a homeless family' -> 'a public house'."""
+    return name.replace(" for a homeless family", "")
 
 # ---------------------------------------------------------------- setup
 
@@ -111,8 +118,14 @@ def _collect_and_pay(w, log):
             continue
         n = max(1, sum(1 for m in h.members if w.people[m].age(w.day) >= C.ADULT_AGE))
         hit = min(0.12, 0.6 * paid / n / rate)
+        pres_id = w.president
         for m in h.members:
-            w.people[m].gov_effect -= hit
+            pm = w.people[m]
+            if hit >= 0.03 and pres_id is not None:
+                remember(w, pm, "taxes", -0.6, "how heavy the taxes are", about=pres_id,
+                         weight=min(1.0, hit * 6), effect=-hit)
+            else:
+                pm.gov_effect -= hit
     # subsidies, paid to every worker in the trade
     for job, s in list(g["subsidies"].items()):
         workers = [p for p in w.people.values() if p.job == job]
@@ -126,7 +139,11 @@ def _collect_and_pay(w, log):
         w.count("treasury_out", total)
         for p in workers:
             w.households[p.household].coins += s["rate"] * 7
-            p.gov_effect += 0.04
+            if w.president is not None:
+                remember(w, p, "subsidy", 0.6, f"the subsidy paid to {job}s", about=w.president,
+                         weight=0.3, effect=0.04, event=s.get("event"))
+            else:
+                p.gov_effect += 0.04
     # public works wages, and finishing projects
     for fid, f in list(w.facilities.items()):
         if f["status"] != "building":
@@ -142,9 +159,10 @@ def _collect_and_pay(w, log):
         if pay > w.treasury:
             if not f.get("stalled"):
                 f["stalled"] = True
-                log.add(w.day, "works_stalled", f"Work on {C.FACILITIES[f['kind']]['name']} in "
-                        f"{w.regions[f['region']].name} has stopped: the treasury is empty.",
-                        region=f["region"], importance=3)
+                eid = log.add(w.day, "works_stalled", f"Work on {C.FACILITIES[f['kind']]['name']} in "
+                              f"{w.regions[f['region']].name} has stopped: the treasury is empty.",
+                              region=f["region"], importance=3, cause=f.get("event"), treasury=round(w.treasury))
+                stories.update(w, f"works:{fid}", "stopped: the treasury is empty", event=eid)
             continue
         f["stalled"] = False
         w.treasury -= pay
@@ -153,6 +171,12 @@ def _collect_and_pay(w, log):
         # the money goes into the work's purse; wages and stone and timber are paid from it day by day
         f["purse"] = f.get("purse", 0.0) + pay
         f["weeks_done"] += 1
+        st = stories.get(w, f"works:{fid}")
+        if st:
+            spec = C.FACILITIES[f["kind"]]
+            st["data"]["progress"] = round(f.get("labor_done", 0.0) / max(1, spec["labor_days"]), 2)
+            st["data"]["weeks"] = f["weeks_done"]
+            st["data"]["late"] = f["weeks_done"] > f["weeks"]
 
 
 def _finish_facility(w, log, fid, f):
@@ -173,32 +197,53 @@ def _finish_facility(w, log, fid, f):
             h.house = hid
             h.homeless_since = None
             head = w.people[h.members[0]]
+            eid = log.add(w.day, "works_done", f"A public house in {region.town} has been given to the "
+                          f"{head.family} family, who had no home.", region=f["region"], importance=3,
+                          people=[head.id], kind="house", cause=f.get("event"), household=h.id)
+            giver = f.get("president")
             for m in h.members:
-                w.people[m].gov_effect += 0.3
                 note(w.people[m], w.day, "was given a public house by the government")
-            log.add(w.day, "works_done", f"A public house in {region.town} has been given to the "
-                    f"{head.family} family, who had no home.", region=f["region"], importance=3,
-                    people=[head.id])
+                if giver in w.people:
+                    remember(w, w.people[m], "given_house", 1.0, "being given a house when the family had none",
+                             about=giver, weight=1.0, effect=0.3, event=eid)
+                else:
+                    w.people[m].gov_effect += 0.3
+            stories.close(w, f"works:{fid}", f"given to the {head.family} family", event=eid)
         else:
-            log.add(w.day, "works_done", f"A public house in {region.town} is finished and stands empty.",
-                    region=f["region"], importance=2)
+            eid = log.add(w.day, "works_done", f"A public house in {region.town} is finished and stands empty.",
+                          region=f["region"], importance=2, kind="house", cause=f.get("event"))
+            stories.close(w, f"works:{fid}", "finished, standing empty", event=eid)
         del w.facilities[fid]
         return
     if f["kind"] == "statue":
         who = w.people.get(f.get("president"))
         whoname = who.name if who else (w.dead.get(f.get("president"), {}).get("given", "a past president"))
-        for p in w.people.values():
-            p.gov_effect += -0.06 if p.approval < 0.5 else 0.02
         if who:
             note(who, w.day, f"had a statue of themselves raised in {region.town}")
-        log.add(w.day, "works_done", f"A statue of President {whoname} has been raised in {region.town}. "
-                "Not everyone is pleased with the cost.", region=f["region"], importance=3, kind="statue")
+        eid = log.add(w.day, "works_done", f"A statue of President {whoname} has been raised in {region.town}. "
+                      "Not everyone is pleased with the cost.", region=f["region"], importance=3, kind="statue",
+                      cause=f.get("event"))
+        for p in w.people.values():
+            if who and p.approval < 0.5:
+                remember(w, p, "statue", -0.5, "the statue the president raised to themselves", about=who.id,
+                         weight=0.35, effect=-0.06, event=eid)
+            else:
+                p.gov_effect += -0.06 if p.approval < 0.5 else 0.02
+        stories.close(w, f"works:{fid}", "raised", event=eid)
         return
+    eid = log.add(w.day, "works_done", f"{C.FACILITIES[f['kind']]['name'].capitalize()} in "
+                  f"{region.name} is finished.", region=f["region"], importance=3, kind=f["kind"],
+                  cause=f.get("event"))
+    builder_pres = f.get("president")
+    name = C.FACILITIES[f["kind"]]["name"]
     for p in w.people.values():
         if p.region == f["region"]:
-            p.gov_effect += 0.1
-    log.add(w.day, "works_done", f"{C.FACILITIES[f['kind']]['name'].capitalize()} in "
-            f"{region.name} is finished.", region=f["region"], importance=3, kind=f["kind"])
+            if builder_pres in w.people:
+                remember(w, p, "works_done", 0.6, f"{_short(name)} built in their region", about=builder_pres,
+                         weight=0.45, effect=0.1, event=eid)
+            else:
+                p.gov_effect += 0.1
+    stories.close(w, f"works:{fid}", "finished", event=eid)
 
 
 def _expire_policies(w, log):
@@ -261,12 +306,15 @@ def _president_acts(w, log):
     if n_hungry >= 4:
         cost = n_hungry * 7 * max(0.3, w.prices["grain"]) * 1.2
         if cost < treasury * 0.5:
-            options.append((0.03 * n_hungry * (0.5 + t["warmth"]) * promised("relief"), "relief", {}))
+            options.append((0.03 * n_hungry * (0.5 + t["warmth"]) * promised("relief"), "relief",
+                            {"why": f"{n_hungry} people were going hungry"
+                                    + (", as promised in the campaign" if promised("relief") > 1 else "")}))
     for region, n in homeless.items():
         cost = facility_cost(w, "house")
         if n >= 2 and cost < treasury * 0.4:
             score = 0.08 * min(n, 8) * (0.4 + t["warmth"]) * support(region) * promised("house", region)
-            options.append((score, "facility", {"kind": "house", "region": region}))
+            options.append((score, "facility", {"kind": "house", "region": region,
+                                                "why": f"{n} families in {w.regions[region].name} had no home"}))
     if building < 2:
         for region, n in pop.items():
             for kind, base in (("well", 0.25), ("granary", 0.3), ("mill", 0.35), ("road", 0.3)):
@@ -280,7 +328,16 @@ def _president_acts(w, log):
                 score = (base * (n / 100) * (0.4 + t["ambition"]) * support(region)
                          * (1.0 + 1.5 * g.get("slack_share", 0.0))   # idle hands make works more appealing
                          * promised(kind, region) * (1.0 - 0.3 * (cost / max(1.0, treasury))))
-                options.append((score, "facility", {"kind": kind, "region": region}))
+                rname_ = w.regions[region].name
+                if promised(kind, region) > 1:
+                    why = "it was a campaign promise"
+                elif g.get("slack_share", 0.0) > 0.25:
+                    why = f"many hands stood idle, with {g['slack_share']:.0%} of working days going spare"
+                elif supporters.get(region, 0.0) > 0.8:
+                    why = f"{rname_} voted strongly for the president"
+                else:
+                    why = f"{rname_}, home to {n} people, had none"
+                options.append((score, "facility", {"kind": kind, "region": region, "why": why}))
     # subsidize the poorest large trade
     if not g["subsidies"] and treasury > 600:
         trades = {}
@@ -294,24 +351,33 @@ def _president_acts(w, log):
             avg = sum(incs) / len(incs)
             if avg < median * 0.75:
                 score = 0.004 * len(incs) * (0.5 + t["warmth"]) * promised("subsidy", job=job)
-                options.append((score, "subsidy", {"job": job, "rate": round(median * 0.15, 3)}))
+                options.append((score, "subsidy", {"job": job, "rate": round(median * 0.15, 3),
+                                                   "why": f"{job}s were earning {avg / median:.0%} of an ordinary "
+                                                          "day's pay"}))
     # grain price cap in a famine
     customary = C.START_PRICES["grain"] * g["price_level"]
     if not g["price_cap"] and w.prices["grain"] > 2.5 * customary and n_hungry >= 10:
-        options.append((0.5 * (0.5 + t["warmth"]), "price_cap", {"max": round(2.0 * customary, 3)}))
+        options.append((0.5 * (0.5 + t["warmth"]), "price_cap",
+                        {"max": round(2.0 * customary, 3),
+                         "why": f"grain cost {w.prices['grain'] / customary:.1f} times its usual price and "
+                                f"{n_hungry} people were going hungry"}))
     # money matters (tax changes no more than once a season)
     tax_ok = w.day - g.get("last_tax_change", -999) >= 91
     if treasury < 300 and not tax_ok and t["boldness"] <= 0.5:
         pass
     elif treasury < 300:
+        why = f"the treasury was down to {treasury:.0f} coins"
         if t["boldness"] > 0.5:
-            options.append((0.6 + t["boldness"] * 0.4, "mint", {}))
+            options.append((0.6 + t["boldness"] * 0.4, "mint", {"why": why}))
         else:
-            options.append((0.6, "raise_tax", {}))
+            options.append((0.6, "raise_tax", {"why": why}))
     elif tax_ok and treasury > 1200 and (g["sales_tax"] > 0.06 or g["head_tax"] > 0):
-        options.append((0.35 + 0.4 * t["greed"] + 0.3 * (treasury > 2500), "lower_tax", {}))
+        options.append((0.35 + 0.4 * t["greed"] + 0.3 * (treasury > 2500), "lower_tax",
+                        {"why": "it was a campaign promise" if promised("lower_tax") > 1
+                         else f"the treasury held {treasury:.0f} coins, more than enough"}))
     elif tax_ok and treasury > 4000 and g["sales_tax"] > 0.02:
-        options.append((0.3 + 0.4 * t["greed"], "lower_tax", {}))
+        options.append((0.3 + 0.4 * t["greed"], "lower_tax",
+                        {"why": f"the treasury held {treasury:.0f} coins, more than enough"}))
     from . import arts
     if (treasury > 900 and t["ambition"] > 0.55
             and w.day - arts.ensure(w)["last_commission"] > C.DAYS_PER_YEAR):
@@ -354,6 +420,7 @@ def _do(w, log, pres, name, args):
     g = w.gov
     if name == "relief":
         given = 0.0
+        helped = []
         for h in w.households.values():
             if not h.members:
                 continue
@@ -365,12 +432,15 @@ def _do(w, log, pres, name, args):
                 w.count("treasury_out", amt)
                 h.coins += amt
                 given += amt
-                for m in h.members:
-                    w.people[m].gov_effect += 0.25
+                helped.extend(h.members)
+        eid = log.add(w.day, "relief", f"President {pres.name} ordered {given:.0f} coins of relief for hungry "
+                      f"families.", importance=3, people=[pres.id], coins=round(given, 1), why=args.get("why"),
+                      families=len({w.people[m].household for m in helped}))
+        for m in helped:
+            remember(w, w.people[m], "relief", 0.9, "relief coins when the family was going hungry",
+                     about=pres.id, weight=0.8, effect=0.25, event=eid)
         for p in w.people.values():
             p.gov_effect += 0.03 * p.traits["warmth"]
-        log.add(w.day, "relief", f"President {pres.name} ordered {given:.0f} coins of relief for hungry families.",
-                importance=3, people=[pres.id], coins=round(given, 1))
         _keep_promise(w, log, pres, "relief")
     elif name == "facility":
         kind, region = args["kind"], args["region"]
@@ -380,34 +450,49 @@ def _do(w, log, pres, name, args):
                              "paid": 0.0, "weeks": C.FACILITIES[kind]["weeks"], "weeks_done": 0,
                              "purse": 0.0, "labor_done": 0.0, "stone": 0.0, "timber": 0.0,
                              "started": w.day, "president": pres.id}
+        eid = log.add(w.day, "works_begun", f"President {pres.name} has ordered {C.FACILITIES[kind]['name']} built in "
+                      f"{w.regions[region].name}, at a cost of {cost:.0f} coins.", region=region, importance=3,
+                      people=[pres.id], kind=kind, cost=round(cost, 1), why=args.get("why"),
+                      treasury=round(w.treasury), fid=fid)
+        w.facilities[fid]["event"] = eid
+        stories.open_story(w, f"works:{fid}", "works", C.FACILITIES[kind]["name"], region=region,
+                           people=[pres.id], event=eid, work=kind, fid=fid, cost=round(cost, 1))
         for p in w.people.values():
-            if p.region == region:
-                p.gov_effect += 0.04
-        log.add(w.day, "works_begun", f"President {pres.name} has ordered {C.FACILITIES[kind]['name']} built in "
-                f"{w.regions[region].name}, at a cost of {cost:.0f} coins.", region=region, importance=3,
-                people=[pres.id], kind=kind, cost=round(cost, 1))
+            if p.region == region and kind != "statue":
+                remember(w, p, "works_ordered", 0.5, f"{_short(C.FACILITIES[kind]['name'])} ordered for their region",
+                         about=pres.id, weight=0.25, effect=0.04, event=eid)
         _keep_promise(w, log, pres, kind, region=region)
     elif name == "subsidy":
         job = args["job"]
-        g["subsidies"][job] = {"rate": args["rate"], "until": w.day + 13 * 7, "since": w.day}
-        log.add(w.day, "subsidy", f"President {pres.name} will pay every {job} a subsidy of {args['rate']:.2f} "
-                f"coins a day for the next season.", importance=3, people=[pres.id], job=job, rate=args["rate"])
+        eid = log.add(w.day, "subsidy", f"President {pres.name} will pay every {job} a subsidy of {args['rate']:.2f} "
+                      f"coins a day for the next season.", importance=3, people=[pres.id], job=job, rate=args["rate"],
+                      why=args.get("why"))
+        g["subsidies"][job] = {"rate": args["rate"], "until": w.day + 13 * 7, "since": w.day, "event": eid}
         _keep_promise(w, log, pres, "subsidy", job=job)
     elif name == "price_cap":
         g["price_cap"] = {"good": "grain", "max": args["max"], "until": w.day + 8 * 7}
-        log.add(w.day, "price_cap", f"President {pres.name} has capped the price of grain at {args['max']:.2f} "
-                "coins for eight weeks.", importance=4, people=[pres.id], max=args["max"])
+        eid = log.add(w.day, "price_cap", f"President {pres.name} has capped the price of grain at {args['max']:.2f} "
+                      "coins for eight weeks.", importance=4, people=[pres.id], max=args["max"], why=args.get("why"))
         for p in w.people.values():
-            p.gov_effect += -0.05 if p.job == "farmer" else 0.04
+            if p.job == "farmer":
+                remember(w, p, "price_cap", -0.6, "the cap on what farmers may charge for grain", about=pres.id,
+                         weight=0.45, effect=-0.05, event=eid)
+            else:
+                remember(w, p, "price_cap", 0.5, "the cap that kept bread affordable", about=pres.id,
+                         weight=0.3, effect=0.04, event=eid)
     elif name == "mint":
         amount = round(money_supply(w) * w.rng.uniform(0.04, 0.08))
         w.treasury += amount
         w.count("minted", amount)
         g["minted"] += amount
-        log.add(w.day, "mint", f"President {pres.name} ordered {amount} new coins struck to refill the treasury.",
-                importance=3, people=[pres.id], coins=amount)
+        eid = log.add(w.day, "mint", f"President {pres.name} ordered {amount} new coins struck to refill the "
+                      f"treasury.", importance=3, people=[pres.id], coins=amount, why=args.get("why"))
         for p in w.people.values():
-            p.gov_effect -= 0.02 * p.traits["greed"]
+            if p.traits["greed"] > 0.65:
+                remember(w, p, "mint", -0.4, "new coins struck, making everyone's savings worth less",
+                         about=pres.id, weight=0.25, effect=-0.02 * p.traits["greed"], event=eid)
+            else:
+                p.gov_effect -= 0.02 * p.traits["greed"]
     elif name == "raise_tax":
         g["last_tax_change"] = w.day
         old = g["sales_tax"]
@@ -415,21 +500,23 @@ def _do(w, log, pres, name, args):
             g["sales_tax"] = round(min(C.MAX_SALES_TAX, old + 0.02), 3)
         else:
             g["head_tax"] = round(g["head_tax"] + 0.1, 2)
-        log.add(w.day, "tax_up", f"President {pres.name} raised taxes: the market tax is now "
-                f"{g['sales_tax']:.0%}" + (f" and every adult owes {g['head_tax']:.2f} coins a week" if g["head_tax"] else "")
-                + ".", importance=3, people=[pres.id], sales_tax=g["sales_tax"], head_tax=g["head_tax"])
+        eid = log.add(w.day, "tax_up", f"President {pres.name} raised taxes: the market tax is now "
+                      f"{g['sales_tax']:.0%}" + (f" and every adult owes {g['head_tax']:.2f} coins a week" if g["head_tax"] else "")
+                      + ".", importance=3, people=[pres.id], sales_tax=g["sales_tax"], head_tax=g["head_tax"],
+                      why=args.get("why"), old=old)
         for p in w.people.values():
-            p.gov_effect -= 0.05
+            remember(w, p, "tax_up", -0.6, "the tax rise", about=pres.id, weight=0.45, effect=-0.05, event=eid)
     elif name == "lower_tax":
         g["last_tax_change"] = w.day
         if g["head_tax"] > 0:
             g["head_tax"] = round(max(0.0, g["head_tax"] - 0.1), 2)
         else:
             g["sales_tax"] = round(max(0.0, g["sales_tax"] - 0.01), 3)
-        log.add(w.day, "tax_down", f"President {pres.name} cut taxes: the market tax is now {g['sales_tax']:.0%}.",
-                importance=3, people=[pres.id], sales_tax=g["sales_tax"])
+        eid = log.add(w.day, "tax_down", f"President {pres.name} cut taxes: the market tax is now "
+                      f"{g['sales_tax']:.0%}.", importance=3, people=[pres.id], sales_tax=g["sales_tax"],
+                      why=args.get("why"))
         for p in w.people.values():
-            p.gov_effect += 0.04
+            remember(w, p, "tax_down", 0.6, "the tax cut", about=pres.id, weight=0.35, effect=0.04, event=eid)
         _keep_promise(w, log, pres, "lower_tax")
     elif name == "commission":
         arts.commission(w, log, pres)
@@ -470,12 +557,14 @@ def _update_approval(w, log):
 def _scandal(w, log, pres):
     g = w.gov
     total = g["skimmed"]
-    log.add(w.day, "scandal", f"Scandal: President {pres.name} has been found to have taken {total:.0f} coins "
-            "from the treasury for their own household.", importance=5, people=[pres.id], coins=round(total, 1))
+    eid = log.add(w.day, "scandal", f"Scandal: President {pres.name} has been found to have taken {total:.0f} coins "
+                  "from the treasury for their own household.", importance=5, people=[pres.id], coins=round(total, 1))
     pres.reputation = max(0.0, pres.reputation - 0.4)
     note(pres, w.day, f"was caught taking {total:.0f} coins from the treasury")
     for p in adults(w):
         p.approval = max(0.0, p.approval - (0.25 + 0.15 * p.traits["piety"]))
+        remember(w, p, "scandal", -1.0, f"the president taking {total:.0f} coins from the treasury",
+                 about=pres.id, weight=1.0, event=eid)
     g["skims"] = 0
     g["skimmed"] = 0.0
     g["scandals"] = g.get("scandals", 0) + 1
@@ -528,8 +617,11 @@ def _open_campaign(w, log):
         log.add(w.day, "candidate", f"{c.name}{incumbent}, {int(c.age(w.day))}, a {c.job or 'retired person'} "
                 f"from {w.regions[c.region].name}, is standing for president, promising: {ptext}.",
                 region=c.region, importance=3, people=[c.id], promises=[pr["text"] for pr in promises])
-    log.add(w.day, "campaign", f"The campaign has begun. {len(runners)} candidates are standing; "
-            f"the vote is on {label(g['election_day'])}.", importance=4, people=[c.id for c in runners])
+    eid = log.add(w.day, "campaign", f"The campaign has begun. {len(runners)} candidates are standing; "
+                  f"the vote is on {label(g['election_day'])}.", importance=4, people=[c.id for c in runners])
+    g["campaign_event"] = eid
+    stories.open_story(w, f"election:{g['election_day']}", "election", "the race for president",
+                       people=[c.id for c in runners], event=eid, vote_day=g["election_day"])
 
 
 def _platform(w, c):
@@ -613,9 +705,11 @@ def _hold_election(w, log):
     re = pres and winner.id == pres.id
     text = (f"{winner.name} has been {'re-elected' if re else 'elected'} president of {w.nation_name}. "
             f"Votes: {results}. {voted} of {eligible} adults voted.")
-    log.add(w.day, "election", text, region=winner.region, importance=5,
-            people=list(tally), tally={str(k): v for k, v in tally.items()}, turnout=voted, eligible=eligible,
-            winner=winner.id, reelected=bool(re))
+    eid = log.add(w.day, "election", text, region=winner.region, importance=5,
+                  people=list(tally), tally={str(k): v for k, v in tally.items()}, turnout=voted, eligible=eligible,
+                  winner=winner.id, reelected=bool(re), cause=g.get("campaign_event"))
+    stories.close(w, f"election:{g['election_day']}", f"{winner.name} {'re-elected' if re else 'elected'}",
+                  event=eid)
     if pres:
         g["history"].append({"id": pres.id, "name": pres.name, "start": g["term_start"], "end": w.day,
                              "how": "re-elected" if re else "lost re-election" if pres.id in tally else "stepped down"})
@@ -682,27 +776,44 @@ def _petitions(w, log):
         starter = max(unhappy, key=lambda p: p.traits["boldness"] + p.traits["ambition"] - p.approval)
         if w.rng.random() > 0.3 + starter.traits["boldness"] * 0.4:
             return
+        grudge = strongest(w, starter, about=pres.id, sign=-1)
+        common = tally(w, unhappy, about=pres.id, sign=-1)
+        top = sorted(common.items(), key=lambda kv: -kv[1][0])[:3]
         g["petition"] = {"started": w.day, "by": starter.id, "signatures": 0}
-        note(starter, w.day, f"started a petition to recall President {pres.name}")
+        note(starter, w.day, f"started a petition to recall President {pres.name}"
+             + (f", angered by {grudge['t']}" if grudge else ""))
         starter.signed_petition = True
-        log.add(w.day, "petition", f"{starter.name} of {w.regions[starter.region].name} has begun a petition to "
-                f"recall President {pres.name}. It needs {int(n * C.PETITION_SHARE) + 1} names in four weeks.",
-                region=starter.region, importance=4, people=[starter.id, pres.id])
+        eid = log.add(w.day, "petition", f"{starter.name} of {w.regions[starter.region].name} has begun a petition to "
+                      f"recall President {pres.name}. It needs {int(n * C.PETITION_SHARE) + 1} names in four weeks.",
+                      region=starter.region, importance=4, people=[starter.id, pres.id],
+                      reason=grudge["t"] if grudge else None, cause=grudge["e"] if grudge else None,
+                      grievances=[[kv[1][1]["t"], kv[1][0]] for kv in top],
+                      needed=int(n * C.PETITION_SHARE) + 1)
+        g["petition"]["event"] = eid
+        stories.open_story(w, f"petition:{w.day}", "petition", f"the petition to recall President {pres.name}",
+                           region=starter.region, people=[starter.id, pres.id], event=eid,
+                           needed=int(n * C.PETITION_SHARE) + 1, signatures=1)
         pet = g["petition"]
     for p in people:
         if not p.signed_petition and p.approval < 0.28 and w.rng.random() < 0.3 + (0.28 - p.approval):
             p.signed_petition = True
     pet["signatures"] = sum(1 for p in people if p.signed_petition)
     need = n * C.PETITION_SHARE
+    st = stories.get(w, f"petition:{pet['started']}")
+    if st:
+        st["data"]["signatures"] = pet["signatures"]
     if pet["signatures"] >= need:
         g["recall_vote_day"] = w.day + 7
-        log.add(w.day, "recall_called", f"The petition to recall President {pres.name} has {pet['signatures']} names, "
-                f"enough to force a vote. The recall vote is in one week.", importance=5, people=[pres.id],
-                signatures=pet["signatures"])
+        eid = log.add(w.day, "recall_called", f"The petition to recall President {pres.name} has {pet['signatures']} "
+                      f"names, enough to force a vote. The recall vote is in one week.", importance=5,
+                      people=[pres.id], signatures=pet["signatures"], cause=pet.get("event"))
+        stories.update(w, f"petition:{pet['started']}", f"{pet['signatures']} names: a recall vote is called",
+                       event=eid)
     elif w.day - pet["started"] >= C.PETITION_DAYS:
-        log.add(w.day, "petition_failed", f"The petition to recall President {pres.name} fell short with "
-                f"{pet['signatures']} of the {int(need) + 1} names needed.", importance=3, people=[pres.id],
-                signatures=pet["signatures"])
+        eid = log.add(w.day, "petition_failed", f"The petition to recall President {pres.name} fell short with "
+                      f"{pet['signatures']} of the {int(need) + 1} names needed.", importance=3, people=[pres.id],
+                      signatures=pet["signatures"], cause=pet.get("event"))
+        stories.close(w, f"petition:{pet['started']}", f"fell short with {pet['signatures']} names", event=eid)
         g["petition"] = None
         g["petition_cooldown"] = w.day + 91
         for p in people:
@@ -722,13 +833,17 @@ def _recall_vote(w, log, pres, people):
     total = max(1, yes + no)
     share = yes / total
     g["recall_vote_day"] = None
+    pet = g["petition"] or {}
+    story_key = f"petition:{pet.get('started')}"
     g["petition"] = None
     g["petition_cooldown"] = w.day + 91
     for p in people:
         p.signed_petition = False
     if share >= C.RECALL_SHARE:
-        log.add(w.day, "recalled", f"President {pres.name} has been recalled: {yes} voted to remove, {no} to keep "
-                f"({share:.0%}). A special election will follow.", importance=5, people=[pres.id], yes=yes, no=no)
+        eid = log.add(w.day, "recalled", f"President {pres.name} has been recalled: {yes} voted to remove, {no} to keep "
+                      f"({share:.0%}). A special election will follow.", importance=5, people=[pres.id], yes=yes,
+                      no=no, cause=pet.get("event"))
+        stories.close(w, story_key, f"the president was recalled, {yes} to {no}", event=eid)
         g["history"].append({"id": pres.id, "name": pres.name, "start": g["term_start"], "end": w.day,
                              "how": "recalled"})
         pres.reputation = max(0.0, pres.reputation - 0.2)
@@ -738,9 +853,10 @@ def _recall_vote(w, log, pres, people):
         g["election_day"] = w.day + C.SPECIAL_ELECTION_DAYS
         g["campaign_open"] = False
     else:
-        log.add(w.day, "recall_failed", f"President {pres.name} survived the recall vote: {yes} voted to remove, "
-                f"{no} to keep ({share:.0%}, short of the {C.RECALL_SHARE:.0%} needed).", importance=5,
-                people=[pres.id], yes=yes, no=no)
+        eid = log.add(w.day, "recall_failed", f"President {pres.name} survived the recall vote: {yes} voted to remove, "
+                      f"{no} to keep ({share:.0%}, short of the {C.RECALL_SHARE:.0%} needed).", importance=5,
+                      people=[pres.id], yes=yes, no=no, cause=pet.get("event"))
+        stories.close(w, story_key, f"the president survived the recall vote, {yes} to {no}", event=eid)
         for p in people:
             p.approval += 0.05
 

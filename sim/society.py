@@ -258,8 +258,11 @@ def choose_jobs(w, log):
             switches_left -= 1
             note(p, w.day, f"became a {best}" + (f", leaving work as a {old}" if old else ""))
             if old:
+                gain = options[best] / max(0.01, options.get(old, 0.0) or 0.01)
+                why = (f"{old}s were earning almost nothing" if options.get(old, 0.0) < 0.15
+                       else f"{best}s looked to earn {min(gain, 9.9):.1f} times as much")
                 log.add(w.day, "job_change", f"{p.name} gave up work as a {old} to become a {best}.",
-                        region=p.region, importance=1, people=[p.id], old=old, new=best)
+                        region=p.region, importance=1, people=[p.id], old=old, new=best, why=why)
             else:
                 log.add(w.day, "first_job", f"{p.name} has started work as a {best}.",
                         region=p.region, importance=1, people=[p.id], job=best)
@@ -355,7 +358,8 @@ def consider_moves(w, log):
         options = {r: _region_score(w, head, h, r, counts, producers) for r in C.NEIGHBORS[h.region]}
         best = max(options, key=options.get)
         if options[best] > here + 0.25 * (1.2 - head.traits["boldness"]):
-            _move_household(w, log, h, best)
+            why = _move_reason(w, head, h, best, counts, producers)
+            _move_household(w, log, h, best, why)
 
     # grown children leaving home to seek their fortune
     for p in list(w.people.values()):
@@ -381,7 +385,25 @@ def consider_moves(w, log):
             w.count("migrations")
 
 
-def _move_household(w, log, h, dest):
+def _move_reason(w, p, h, dest, counts, producers):
+    """In a few words, what drew this household away."""
+    work_here = max((job_value(w, p, j, h.region, counts, producers, 0 if j == p.job else 1) for j in C.JOBS),
+                    default=0.0)
+    work_there = max((job_value(w, p, j, dest, counts, producers, 1) for j in C.JOBS), default=0.0)
+    if h.house is None and vacant_house(w, dest):
+        return "a house standing empty there, when they had none"
+    if any(w.people[m].hunger >= 3 for m in h.members):
+        return "hunger at home"
+    friends = sum(1 for m in h.members for fid, aff in w.people[m].friends.items()
+                  if aff > 0.3 and w.people.get(int(fid)) and w.people[int(fid)].region == dest)
+    if work_there > work_here * 1.2:
+        return "better work"
+    if friends >= 2:
+        return "friends and kin there"
+    return "a fresh start"
+
+
+def _move_household(w, log, h, dest, why=None):
     origin = h.region
     if h.house and h.house in w.houses:
         w.houses[h.house].household = None
@@ -405,7 +427,7 @@ def _move_household(w, log, h, dest):
             f"The {head.family} household ({len(h.members)} {'person' if len(h.members) == 1 else 'people'}) moved from {w.regions[origin].name} "
             f"to {w.regions[dest].name}.",
             region=dest, importance=2, people=list(h.members), origin=origin,
-            housed=h.house is not None)
+            housed=h.house is not None, why=why)
     w.count("migrations")
 
 
